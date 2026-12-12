@@ -88,8 +88,6 @@ def main() -> int:
                 )
 
     for path in (
-        ROOT / "README.md",
-        DOCS / "project/README.zh-CN.md",
         ROOT / "examples/.env.example",
         ROOT / "examples/center/.env.example",
         ROOT / "examples/relay/.env.example",

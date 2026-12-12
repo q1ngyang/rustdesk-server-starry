@@ -93,6 +93,10 @@ exporter never deletes pages from a Wiki checkout.
 
 ## Release and image documentation
 
+Update both project READMEs together when a major feature ships or a change
+makes the overview inaccurate. Keep version numbers and per-release changes
+on [GitHub Releases](https://github.com/q1ngyang/rustdesk-server-starry/releases).
+
 The release workflow is prepared to:
 
 - validate all supplied Compose files and bilingual/local documentation links;

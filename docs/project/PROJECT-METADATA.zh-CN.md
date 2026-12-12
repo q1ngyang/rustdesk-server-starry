@@ -84,6 +84,9 @@ Wiki 仓库，应使用导出后的平铺文件。
 
 ## Release 与镜像文档
 
+仅在发布重大功能或新特性使现有介绍失准时，同步更新中英文项目 README。
+版本号和逐版更新记录统一放在 [GitHub Releases](https://github.com/q1ngyang/rustdesk-server-starry/releases)。
+
 Release 工作流已准备：
 
 - 校验全部 Compose 文件和双语/本地文档链接；
