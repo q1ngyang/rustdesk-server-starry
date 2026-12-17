@@ -1641,8 +1641,7 @@ fn spawn_hbbs(root: &Path, port: u16) -> Child {
     if policy.exists() {
         cmd.env("STARRY_SOURCE_POLICY_FILE", policy);
     }
-    cmd
-        .arg("--port")
+    cmd.arg("--port")
         .arg(port.to_string())
         .arg(format!(
             "--starry-config={}",

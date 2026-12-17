@@ -1,6 +1,6 @@
 mod auth;
-mod fleet_v2;
 mod config_store;
+mod fleet_v2;
 mod local_client;
 
 use auth::{AuthFailure, ControlPrincipal, ServiceJwtVerifier};
@@ -336,10 +336,9 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<(), String> {
                     }
                     // The Agent handles exactly one request per TLS connection.
                     // Tell HTTP/1.1 pools before they schedule the following POST.
-                    response.headers_mut().insert(
-                        hyper::header::CONNECTION,
-                        HeaderValue::from_static("close"),
-                    );
+                    response
+                        .headers_mut()
+                        .insert(hyper::header::CONNECTION, HeaderValue::from_static("close"));
                     Ok::<_, Infallible>(response)
                 }
             });
@@ -360,7 +359,10 @@ fn router(state: Arc<AgentState>) -> Router {
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
         .route("/control/v2/fleet/capabilities", get(fleet_v2::dispatch))
-        .route("/control/v2/fleet/operations/capabilities", get(fleet_v2::dispatch))
+        .route(
+            "/control/v2/fleet/operations/capabilities",
+            get(fleet_v2::dispatch),
+        )
         .route("/control/v2/fleet/relays", get(fleet_v2::dispatch))
         .route("/control/v2/fleet/decisions", get(fleet_v2::dispatch))
         .route("/control/v2/:action", post(fleet_v2::dispatch))
@@ -558,9 +560,15 @@ async fn capabilities(
         let local = local_client::call(state.local_address, &request_id, "capabilities", json!({}))
             .await
             .map_err(|error| ApiProblem::from_agent(error, request_id.clone()))?;
-        if local["methods"].as_array().is_some_and(|methods| methods.iter().any(|m| m == "peer.access")) {
+        if local["methods"]
+            .as_array()
+            .is_some_and(|methods| methods.iter().any(|m| m == "peer.access"))
+        {
             capabilities["peer_access"] = json!(1);
-            if local["methods"].as_array().is_some_and(|methods| methods.iter().any(|m| m == "peer.state")) {
+            if local["methods"]
+                .as_array()
+                .is_some_and(|methods| methods.iter().any(|m| m == "peer.state"))
+            {
                 capabilities["peer_access_state"] = json!(1);
                 capabilities["peer_access_scope"] = json!(1);
                 if local["source_proof"] == true {
@@ -684,18 +692,37 @@ async fn peer_state(
     Extension(state): Extension<Arc<AgentState>>,
     Extension(certificate): Extension<ClientCertificate>,
     headers: HeaderMap,
-    ContentLengthLimit(Json(params)): ContentLengthLimit<Json<PeerStateRequest>, CONTROL_BODY_LIMIT>,
+    ContentLengthLimit(Json(params)): ContentLengthLimit<
+        Json<PeerStateRequest>,
+        CONTROL_BODY_LIMIT,
+    >,
 ) -> Result<Json<Value>, ApiProblem> {
     let request_id = request_id(&headers);
-    authorize(&state, &certificate, &headers, "starry.peer.read", &request_id)?;
+    authorize(
+        &state,
+        &certificate,
+        &headers,
+        "starry.peer.read",
+        &request_id,
+    )?;
     if params.instance_id != state.instance_id {
         return Err(ApiProblem::new(
-            403, "SCOPE_DENIED", "Wrong peer registry instance.", false, request_id,
+            403,
+            "SCOPE_DENIED",
+            "Wrong peer registry instance.",
+            false,
+            request_id,
         ));
     }
-    peer_command(&state, request_id, "peer.state", json!({
-        "id": params.id, "uuid": params.uuid,
-    })).await
+    peer_command(
+        &state,
+        request_id,
+        "peer.state",
+        json!({
+            "id": params.id, "uuid": params.uuid,
+        }),
+    )
+    .await
 }
 
 async fn peer_access(
@@ -1275,7 +1302,10 @@ fn authorize(
         "starry.fleet.sync" | "starry.peer.verify" | "starry.peer.read" => scope,
         _ => "management",
     };
-    let key = format!("{}\0{}\0{}", principal.certificate_uri_san, principal.service, bucket);
+    let key = format!(
+        "{}\0{}\0{}",
+        principal.certificate_uri_san, principal.service, bucket
+    );
     let mut rate = state
         .rate
         .lock()
@@ -1296,7 +1326,11 @@ fn authorize(
             true,
             request_id.to_owned(),
         );
-        problem.0.retry_after = Some(60u64.saturating_sub(entry.started.elapsed().as_secs()).max(1));
+        problem.0.retry_after = Some(
+            60u64
+                .saturating_sub(entry.started.elapsed().as_secs())
+                .max(1),
+        );
         return Err(problem);
     }
     entry.requests += 1;
@@ -1607,8 +1641,13 @@ impl IntoResponse for ApiProblem {
             StatusCode::from_u16(self.0.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let retry_after = self.0.retry_after.unwrap_or(5);
         let mut response = (status, Json(self.0)).into_response();
-        if matches!(status,StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE) {
-            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
+        if matches!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+        ) {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
         }
         response.headers_mut().insert(
             header::CONTENT_TYPE,
