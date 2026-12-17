@@ -134,6 +134,7 @@ def main() -> None:
         "ref: ${{ env.RUSTSEC_ADVISORY_DB_REVISION }}",
         'cargo install cargo-audit --version "${CARGO_AUDIT_VERSION}" --locked',
         'test "$(cargo-audit --version)" = "cargo-audit ${CARGO_AUDIT_VERSION}"',
+        "cargo fetch --manifest-path _upstream/Cargo.toml --locked",
         "cargo audit --db _rustsec-advisory-db --no-fetch",
         "--file _upstream/Cargo.lock --deny unsound --json",
         "starry-rustsec-audit-${{ github.sha }}",

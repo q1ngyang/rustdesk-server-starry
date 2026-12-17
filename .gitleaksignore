@@ -1,3 +1,5 @@
 # Deterministic public Ed25519 key used only by the isolated package smoke test.
 # Keep this exception pinned to the reviewed historical commit, path, rule, and line.
 e7fe43142f1602612ca118f241ae84087b5cb461:.github/workflows/build.yml:generic-api-key:667
+# SHA-256 of contracts/control/v2/openapi.yaml at this exact historical commit.
+7a4a8e77ead8a409a3a273a39071f107f0e687c9:contracts/relay-reallocation/v1/FROZEN:generic-api-key:11
