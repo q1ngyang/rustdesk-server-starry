@@ -1,6 +1,6 @@
 use super::session::{SendError, WsWriteTransport};
 use crate::profile_activation;
-use hbb_common::{log, tokio::sync::RwLock};
+use hbb_common::{log, tokio::sync::RwLock, try_into_v4};
 use once_cell::sync::Lazy;
 use std::{
     collections::{HashMap, VecDeque},
@@ -66,6 +66,8 @@ impl SessionToken {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SessionRoute {
+    pub(crate) browser: bool,
+    pub(crate) connection_id: u64,
     pub(crate) generation: u64,
     pub(crate) route_addr: SocketAddr,
     pub(crate) effective_ip: IpAddr,
@@ -90,7 +92,7 @@ pub(crate) async fn register_connection(
     writer: WsWriteTransport,
 ) {
     CONNECTIONS.write().await.insert(
-        route_addr,
+        try_into_v4(route_addr),
         ConnectionContext {
             connection_id,
             effective_addr,
@@ -100,7 +102,9 @@ pub(crate) async fn register_connection(
 }
 
 pub(crate) async fn remove_connection(route_addr: SocketAddr, connection_id: u64) {
+    let route_addr = try_into_v4(route_addr);
     let mut connections = CONNECTIONS.write().await;
+    super::webrtc::disconnect(connection_id);
     if connections
         .get(&route_addr)
         .map(|entry| entry.connection_id == connection_id)
@@ -110,16 +114,38 @@ pub(crate) async fn remove_connection(route_addr: SocketAddr, connection_id: u64
     }
 }
 
+pub(super) async fn connection_writer(route_addr: SocketAddr) -> Option<WsWriteTransport> {
+    CONNECTIONS
+        .read()
+        .await
+        .get(&try_into_v4(route_addr))
+        .map(|ctx| ctx.writer.clone())
+}
+
+pub(super) async fn current_writer(
+    peer_id: &str,
+    expected: SessionRoute,
+) -> Option<WsWriteTransport> {
+    let sessions = SESSIONS.read().await;
+    let session = sessions.get(peer_id)?;
+    (session.generation == expected.generation
+        && session.writer.connection_id == expected.connection_id)
+        .then(|| session.writer.clone())
+}
+
 pub(crate) async fn connection_effective(route_addr: SocketAddr) -> Option<SocketAddr> {
     CONNECTIONS
         .read()
         .await
-        .get(&route_addr)
+        .get(&try_into_v4(route_addr))
         .map(|entry| entry.effective_addr)
 }
 
 pub(crate) async fn is_websocket_route(route_addr: SocketAddr) -> bool {
-    CONNECTIONS.read().await.contains_key(&route_addr)
+    CONNECTIONS
+        .read()
+        .await
+        .contains_key(&try_into_v4(route_addr))
 }
 
 pub(crate) async fn allow_registration(effective_ip: IpAddr, limit: usize) -> bool {
@@ -208,6 +234,7 @@ pub(crate) async fn bind(
         return Err("per-effective-IP WebSocket session limit reached".to_owned());
     }
     if let Some(previous) = sessions.insert(peer_id.clone(), new) {
+        super::webrtc::disconnect(previous.writer.connection_id);
         previous.writer.abort();
         REPLACED.fetch_add(1, Ordering::Relaxed);
         log::info!(
@@ -235,7 +262,12 @@ pub(crate) async fn bind(
 pub(crate) async fn route(peer_id: &str) -> Option<SessionRoute> {
     let sessions = SESSIONS.read().await;
     let session = sessions.get(peer_id)?;
+    if session.writer.is_closed() {
+        return None;
+    }
     Some(SessionRoute {
+        browser: session.writer.browser,
+        connection_id: session.writer.connection_id,
         generation: session.generation,
         route_addr: session.route_addr,
         effective_ip: session.effective_ip,
@@ -341,6 +373,7 @@ async fn remove_if_current_inner(
         }
     };
     if let Some(session) = removed {
+        super::webrtc::disconnect(session.writer.connection_id);
         if abort_writer {
             session.writer.abort();
         }
@@ -376,6 +409,7 @@ pub(crate) async fn drain_all() -> usize {
     };
     let count = sessions.len();
     for (peer_id, session) in sessions {
+        super::webrtc::disconnect(session.writer.connection_id);
         session.writer.abort();
         profile_activation::disconnect_route(
             &peer_id,
@@ -396,6 +430,7 @@ pub(crate) fn drain_all_now() -> Result<(usize, usize), String> {
     let mut connections = CONNECTIONS
         .try_write()
         .map_err(|_| "WebSocket connection registry is busy; retry activation".to_owned())?;
+    super::webrtc::cancel_all();
     let drained_sessions = std::mem::take(&mut *sessions);
     let drained_connections = std::mem::take(&mut *connections);
     let session_count = drained_sessions.len();

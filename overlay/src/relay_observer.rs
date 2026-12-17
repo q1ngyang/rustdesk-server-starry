@@ -70,33 +70,6 @@ pub(crate) struct WebSocketRuntimeStatus {
 pub(crate) struct RelayCapabilities {
     pub(crate) relay_probe_protocol: Option<u32>,
     pub(crate) relay_load_protocol: Option<u32>,
-    pub(crate) fast_media_relay_udp: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub(crate) struct FastMediaUdpRuntimeStatus {
-    pub(crate) configured_port: Option<u16>,
-    pub(crate) reported_port: Option<u16>,
-    pub(crate) enabled: Option<bool>,
-    pub(crate) healthy: Option<bool>,
-    pub(crate) active_allocations: Option<u64>,
-    pub(crate) active_streams: Option<u64>,
-    pub(crate) hello_accepted: Option<u64>,
-    pub(crate) cookie_rejected: Option<u64>,
-    pub(crate) bind_succeeded: Option<u64>,
-    pub(crate) bind_rejected: Option<u64>,
-    pub(crate) grant_rejected: Option<u64>,
-    pub(crate) role_mismatch: Option<u64>,
-    pub(crate) session_mismatch: Option<u64>,
-    pub(crate) allocation_mismatch: Option<u64>,
-    pub(crate) rebinds: Option<u64>,
-    pub(crate) forwarded_packets: Option<u64>,
-    pub(crate) forwarded_bytes: Option<u64>,
-    pub(crate) dropped_packets: Option<u64>,
-    pub(crate) rate_limited: Option<u64>,
-    pub(crate) replay_rejected: Option<u64>,
-    pub(crate) expired_allocations: Option<u64>,
-    pub(crate) listener_failures: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -108,15 +81,8 @@ pub(crate) struct RelayRuntimeView {
     pub(crate) configured_order: usize,
     pub(crate) native: NativeRuntimeStatus,
     pub(crate) websocket: WebSocketRuntimeStatus,
-    pub(crate) fast_media_udp: FastMediaUdpRuntimeStatus,
     pub(crate) eligible_for: Vec<String>,
     pub(crate) referenced_by_rules: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct FastMediaRelayEndpoint {
-    pub(crate) protocol: u32,
-    pub(crate) udp_port: u16,
 }
 
 #[derive(Clone, Serialize)]
@@ -131,7 +97,9 @@ pub(crate) struct RelayRuntimeSnapshot {
     #[serde(skip)]
     relay_pool_generation: u64,
     #[serde(skip)]
-    geo: GeoRuntimeSnapshot,
+    pub(crate) geo: GeoRuntimeSnapshot,
+    #[serde(skip)]
+    pub(crate) fleet: crate::fleet::Pool,
 }
 
 #[derive(Debug)]
@@ -159,7 +127,25 @@ struct ClientEndpoint {
     ip: String,
 }
 
+impl RelayRuntimeView {
+    // Reachability remains visible even when this HBBR rejects new pairs.
+    fn admission_exclusion(&self) -> Option<&'static str> {
+        if self.websocket.stale {
+            None
+        } else if self.websocket.draining == Some(true) {
+            Some("draining")
+        } else if self.websocket.admission_open == Some(false) {
+            Some("admission_closed")
+        } else {
+            None
+        }
+    }
+}
+
 impl RelayRuntimeSnapshot {
+    pub(crate) fn manages(&self, address: &str) -> bool {
+        self.fleet.manages(address)
+    }
     pub(crate) fn is_consistent(&self) -> bool {
         self.relay_pool_generation == self.config_generation
     }
@@ -167,6 +153,7 @@ impl RelayRuntimeSnapshot {
     pub(crate) fn eligible_relays(&self, requirement: RelayRequirement) -> Vec<String> {
         self.relays
             .iter()
+            .filter(|relay| relay.admission_exclusion().is_none())
             .filter(|relay| match requirement {
                 RelayRequirement::NativeOnly => relay
                     .eligible_for
@@ -176,7 +163,7 @@ impl RelayRuntimeSnapshot {
                     .eligible_for
                     .iter()
                     .any(|transport| transport == "wss"),
-                RelayRequirement::Mixed => relay
+                RelayRequirement::Mixed | RelayRequirement::MixedControllerWs => relay
                     .eligible_for
                     .iter()
                     .any(|transport| transport == "mixed"),
@@ -211,6 +198,9 @@ impl RelayRuntimeSnapshot {
             .relays
             .iter()
             .find(|relay| relay.id.eq_ignore_ascii_case(relay_id))?;
+        if self.fleet.manages(relay_id) {
+            return self.fleet.reason(relay_id, requirement).map(str::to_owned);
+        }
         let native = relay.native.state == "online";
         let websocket = relay.websocket.state == "healthy";
         match requirement {
@@ -219,13 +209,41 @@ impl RelayRuntimeSnapshot {
                 Some("wss_not_configured".to_owned())
             }
             RelayRequirement::WebSocketOnly if !websocket => Some("wss_unhealthy".to_owned()),
-            RelayRequirement::Mixed if !native => Some("native_unavailable".to_owned()),
-            RelayRequirement::Mixed if !relay.websocket.configured => {
+            RelayRequirement::Mixed | RelayRequirement::MixedControllerWs if !native => {
+                Some("native_unavailable".to_owned())
+            }
+            RelayRequirement::Mixed | RelayRequirement::MixedControllerWs
+                if !relay.websocket.configured =>
+            {
                 Some("wss_not_configured".to_owned())
             }
-            RelayRequirement::Mixed if !websocket => Some("wss_unhealthy".to_owned()),
-            _ => None,
+            RelayRequirement::Mixed | RelayRequirement::MixedControllerWs if !websocket => {
+                Some("wss_unhealthy".to_owned())
+            }
+            _ => relay.admission_exclusion().map(str::to_owned),
         }
+    }
+
+    // Resolve ownership and rule membership once for live, quality and simulated selection.
+    pub(crate) fn routing_pool(
+        &self,
+        a: IpAddr,
+        b: IpAddr,
+        req: RelayRequirement,
+        browser: bool,
+    ) -> Vec<String> {
+        if let Some(routes) = crate::fleet::v2::select(self, a, b, req, browser, false) {
+            return routes;
+        }
+        if !browser {
+            if let Some(group) = self.fleet.choices(&self.geo, a, b, req) {
+                return group.candidates;
+            }
+        }
+        self.eligible_relays(req)
+            .into_iter()
+            .filter(|r| !self.fleet.manages(r))
+            .collect()
     }
 
     pub(crate) fn select_geo(
@@ -235,6 +253,14 @@ impl RelayRuntimeSnapshot {
         eligible_relays: &[String],
         requirement: RelayRequirement,
     ) -> Option<GeoRelaySelection> {
+        if eligible_relays
+            .first()
+            .is_some_and(|r| self.fleet.manages(r))
+        {
+            return self
+                .fleet
+                .choices(&self.geo, client_a, client_b, requirement);
+        }
         geo_relay::select_relay_explained_from(
             &self.geo,
             client_a,
@@ -252,7 +278,23 @@ impl RelayRuntimeSnapshot {
         fallback: &str,
         maximum: usize,
     ) -> Vec<RelayRuntimeView> {
-        let eligible = self.eligible_relays(requirement);
+        // Managed quality uses signed liveness and the fleet feed. Never
+        // label these as static relay-telemetry/v1 in the inventory.
+        if let Some(group) = self
+            .fleet
+            .choices(&self.geo, client_a, client_b, requirement)
+        {
+            if !self.fleet.uses_quality(&group) || group.relay != fallback {
+                return vec![];
+            }
+            return group
+                .candidates
+                .iter()
+                .filter_map(|addr| self.relays.iter().find(|v| v.id == *addr).cloned())
+                .take(maximum)
+                .collect();
+        }
+        let eligible = self.routing_pool(client_a, client_b, requirement, false);
         let mut ordered = self
             .select_geo(client_a, client_b, &eligible, requirement)
             .map(|selection| selection.candidates)
@@ -314,6 +356,10 @@ pub(crate) fn update_native_online(relays: &[String]) {
     }
 }
 
+pub(crate) fn static_pool() -> Vec<String> {
+    POOL.read().expect("relay pool lock").configured.clone()
+}
+
 pub(crate) fn snapshot() -> RelayRuntimeSnapshot {
     let active = starry_config::active_snapshot();
     let pool = POOL.read().map(|pool| pool.clone()).unwrap_or_default();
@@ -325,45 +371,6 @@ pub(crate) fn snapshot() -> RelayRuntimeSnapshot {
     let health = websocket_signal::health_runtime_snapshot(max_telemetry_age_seconds);
     let geo = geo_relay::runtime_snapshot();
     build_snapshot(active, pool, health, geo)
-}
-
-pub(crate) fn fast_media_endpoint(relay: &str) -> Option<FastMediaRelayEndpoint> {
-    let active = starry_config::active_snapshot();
-    let config = active.config.as_ref()?;
-    if !config.fast_mode.relay.fast_media_v1_enabled {
-        return None;
-    }
-    let configured = config
-        .websocket_signal
-        .relay_health
-        .endpoints
-        .iter()
-        .find(|endpoint| endpoint.relay.eq_ignore_ascii_case(relay))?;
-    let configured_port = configured.fast_media_udp_port?;
-    let health =
-        websocket_signal::health_runtime_snapshot(config.relay_quality.max_telemetry_age_seconds);
-    if !health.is_ready() {
-        return None;
-    }
-    let endpoint = health.endpoint(relay)?;
-    let load = endpoint.load.as_ref()?;
-    let protocol = load.fast_media_relay_udp?;
-    let reported_port = load.fast_media_udp_port?;
-    if endpoint.state != "healthy"
-        || endpoint.stale
-        || load.telemetry_schema < 2
-        || protocol != 1
-        || load.fast_media_udp_enabled != Some(true)
-        || load.fast_media_udp_healthy != Some(true)
-        || reported_port == 0
-        || reported_port != configured_port
-    {
-        return None;
-    }
-    Some(FastMediaRelayEndpoint {
-        protocol,
-        udp_port: reported_port,
-    })
 }
 
 pub(crate) fn simulate(
@@ -422,7 +429,7 @@ pub(crate) fn simulate(
         }
     }
     let configured = snapshot.configured_relays();
-    let eligible = snapshot.eligible_relays(requirement);
+    let eligible = snapshot.routing_pool(client_a, client_b, requirement, false);
     let matched_rule = snapshot
         .select_geo(client_a, client_b, &eligible, requirement)
         .map(|selection| MatchedRule {
@@ -431,8 +438,18 @@ pub(crate) fn simulate(
             direction: selection.direction.to_owned(),
             relay_id: selection.relay,
         });
-    let exclusion_reasons = snapshot.exclusion_reasons(requirement);
-    Ok(allocation_explain::explain_relay_selection(
+    let mut exclusion_reasons = snapshot.exclusion_reasons(requirement);
+    for relay in configured.iter().filter(|r| !eligible.contains(r)) {
+        let reason = if snapshot.fleet.manages(relay) {
+            "outside_fleet_group"
+        } else {
+            "static_fallback"
+        };
+        exclusion_reasons
+            .entry(relay.to_ascii_lowercase())
+            .or_insert_with(|| reason.to_owned());
+    }
+    let mut trace = allocation_explain::explain_relay_selection(
         &configured,
         &eligible,
         matched_rule,
@@ -440,7 +457,13 @@ pub(crate) fn simulate(
         snapshot.config_generation,
         snapshot.health_snapshot_id,
         &exclusion_reasons,
-    ))
+    );
+    if snapshot.fleet.has_countries() && !snapshot.geo.country_available() {
+        trace
+            .warnings
+            .push("Fleet country MMDB unavailable. Using catch-all.".into());
+    }
+    Ok(trace)
 }
 
 fn build_snapshot(
@@ -488,7 +511,7 @@ fn build_snapshot(
         }
     }
 
-    let relays = pool
+    let mut relays: Vec<RelayRuntimeView> = pool
         .configured
         .iter()
         .enumerate()
@@ -500,16 +523,6 @@ fn build_snapshot(
             let explicitly_legacy = legacy_fallback_relays.contains(&relay.to_ascii_lowercase());
             let relay_probe_protocol = endpoint.and_then(|endpoint| endpoint.relay_probe_protocol);
             let relay_load_protocol = endpoint.and_then(|endpoint| endpoint.relay_load_protocol);
-            let load = endpoint.and_then(|endpoint| endpoint.load.as_ref());
-            let configured_fast_media_port = active.config.as_ref().and_then(|config| {
-                config
-                    .websocket_signal
-                    .relay_health
-                    .endpoints
-                    .iter()
-                    .find(|configured| configured.relay.eq_ignore_ascii_case(relay))
-                    .and_then(|configured| configured.fast_media_udp_port)
-            });
             let quality_candidate = !explicitly_legacy
                 && endpoint
                     .map(|endpoint| {
@@ -537,13 +550,12 @@ fn build_snapshot(
             if native && websocket_healthy {
                 eligible_for.push("mixed".to_owned());
             }
-            RelayRuntimeView {
+            let mut view = RelayRuntimeView {
                 id: relay.clone(),
                 version: endpoint.and_then(|endpoint| endpoint.version.clone()),
                 capabilities: RelayCapabilities {
                     relay_probe_protocol,
                     relay_load_protocol,
-                    fast_media_relay_udp: load.and_then(|load| load.fast_media_relay_udp),
                 },
                 quality_candidate,
                 configured_order,
@@ -620,47 +632,37 @@ fn build_snapshot(
                     error_code: endpoint.and_then(|endpoint| endpoint.error_code.clone()),
                     error_message: endpoint.and_then(|endpoint| endpoint.error_message.clone()),
                 },
-                fast_media_udp: FastMediaUdpRuntimeStatus {
-                    configured_port: configured_fast_media_port,
-                    reported_port: load.and_then(|load| load.fast_media_udp_port),
-                    enabled: load.and_then(|load| load.fast_media_udp_enabled),
-                    healthy: load.and_then(|load| load.fast_media_udp_healthy),
-                    active_allocations: load.and_then(|load| load.fast_media_active_allocations),
-                    active_streams: load.and_then(|load| load.fast_media_active_streams),
-                    hello_accepted: load.and_then(|load| load.fast_media_hello_accepted),
-                    cookie_rejected: load.and_then(|load| load.fast_media_cookie_rejected),
-                    bind_succeeded: load.and_then(|load| load.fast_media_bind_succeeded),
-                    bind_rejected: load.and_then(|load| load.fast_media_bind_rejected),
-                    grant_rejected: load.and_then(|load| load.fast_media_grant_rejected),
-                    role_mismatch: load.and_then(|load| load.fast_media_role_mismatch),
-                    session_mismatch: load.and_then(|load| load.fast_media_session_mismatch),
-                    allocation_mismatch: load.and_then(|load| load.fast_media_allocation_mismatch),
-                    rebinds: load.and_then(|load| load.fast_media_rebinds),
-                    forwarded_packets: load.and_then(|load| load.fast_media_forwarded_packets),
-                    forwarded_bytes: load.and_then(|load| load.fast_media_forwarded_bytes),
-                    dropped_packets: load.and_then(|load| load.fast_media_dropped_packets),
-                    rate_limited: load.and_then(|load| load.fast_media_rate_limited),
-                    replay_rejected: load.and_then(|load| load.fast_media_replay_rejected),
-                    expired_allocations: load.and_then(|load| load.fast_media_expired_allocations),
-                    listener_failures: load.and_then(|load| load.fast_media_listener_failures),
-                },
                 eligible_for,
                 referenced_by_rules: rule_references
                     .remove(&relay.to_ascii_lowercase())
                     .unwrap_or_default(),
-            }
+            };
+            view.quality_candidate &= view.admission_exclusion().is_none();
+            view
         })
         .collect();
 
+    let fleet = crate::fleet::pool();
+    fleet.append_to(&mut relays);
+    let missing_db = fleet.has_countries() && !geo.country_available();
+    let mut warning =
+        "Relay probes do not prove a complete two-client remote-control session.".to_owned();
+    if missing_db {
+        warning.push_str(" Fleet country MMDB unavailable. Using catch-all.");
+    }
     RelayRuntimeSnapshot {
         config_generation: active.generation,
-        health_snapshot_id: format!("health-{}", health.snapshot_id),
+        health_snapshot_id: if fleet.serial == 0 {
+            format!("health-{}", health.snapshot_id)
+        } else {
+            format!("health-{}-fleet-{}", health.snapshot_id, fleet.serial)
+        },
+        fleet,
         relays,
         quality: relay_quality::runtime_snapshot(),
         fast_relay: fast_relay::runtime_snapshot(),
         profile_activation: profile_activation::runtime_snapshot(),
-        warning: "Relay probes do not prove a complete two-client remote-control session."
-            .to_owned(),
+        warning,
         relay_pool_generation: pool.generation,
         geo,
     }
@@ -713,7 +715,6 @@ mod tests {
             capabilities: RelayCapabilities {
                 relay_probe_protocol: quality_candidate.then_some(1),
                 relay_load_protocol: quality_candidate.then_some(1),
-                fast_media_relay_udp: None,
             },
             quality_candidate,
             configured_order: 0,
@@ -744,9 +745,42 @@ mod tests {
                 error_code: None,
                 ..Default::default()
             },
-            fast_media_udp: FastMediaUdpRuntimeStatus::default(),
             eligible_for: vec!["native".to_owned()],
             referenced_by_rules: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fresh_refusal_filters_every_transport_without_changing_reachability() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let mut pool = snapshot();
+        let mut a = test_relay("a", true);
+        a.eligible_for = vec!["native".into(), "wss".into(), "mixed".into()];
+        a.websocket.admission_open = Some(false);
+        let mut b = a.clone();
+        b.id = "b".into();
+        b.websocket.admission_open = Some(true);
+        pool.relays = vec![a, b];
+        for transport in [
+            RelayRequirement::NativeOnly,
+            RelayRequirement::WebSocketOnly,
+            RelayRequirement::Mixed,
+        ] {
+            pool.relays[0].websocket.stale = false;
+            pool.relays[0].websocket.draining = Some(false);
+            assert_eq!(pool.eligible_relays(transport), ["b"]);
+            assert_eq!(
+                pool.exclusion_reason("a", transport).as_deref(),
+                Some("admission_closed")
+            );
+            pool.relays[0].websocket.draining = Some(true);
+            assert_eq!(
+                pool.exclusion_reason("a", transport).as_deref(),
+                Some("draining")
+            );
+            pool.relays[0].websocket.stale = true;
+            assert_eq!(pool.eligible_relays(transport), ["a", "b"]);
+            assert_eq!(pool.exclusion_reason("a", transport), None);
         }
     }
 

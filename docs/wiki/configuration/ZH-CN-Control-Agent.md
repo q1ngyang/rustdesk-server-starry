@@ -29,7 +29,7 @@ Agent 不是账户 API，也不是 HBBS 数据面的必需组件。停止 Agent 
 ## Linux 安装
 
 Linux archive/container 和 `rustdesk-server-starry-control-agent` DEB 包含 Agent。DEB 安装
-后不会自动 enable systemd service。v1.3.1 不发布 Windows Agent，因为原子配置事务只在
+后不会自动 enable systemd service。v1.4.0 不发布 Windows Agent，因为原子配置事务只在
 Unix filesystem 上属于发布支持范围。
 
 从 [`config/control-agent.example.yaml`](https://github.com/q1ngyang/rustdesk-server-starry/blob/main/config/control-agent.example.yaml)开始：
@@ -73,48 +73,6 @@ sidecar 共享 HBBS network namespace 仅为了保持 `127.0.0.1:21115` 为本�
 读写 Starry config volume，HBBS 以只读方式挂载同一 volume。示例 Agent 绑定 host
 loopback，并默认只读。
 
-## SP1 配对与 Relay enrollment
-
-以上手工 YAML、mTLS、service JWKS 和 local token 配置继续完整支持。patch-v1.3.1 可选
-使用短期 `SP1` 代码生成相同 Agent v1 字段：
-
-```console
-starry-control-agent pair
-starry-control-agent adopt
-starry-control-agent rotate
-```
-
-代码只从 stdin 或 mode-0600 文件读取。Agent 本地生成 server key/CSR，固定精确 HTTPS
-Broker SPKI，验证返回 CA 签名和 key binding，并且不覆盖不同身份。空状态使用 `pair`；
-既有实例必须显式 `adopt`；经审核证书轮换使用 `rotate`。生成 YAML 只含
-patch-v1.3.0 Agent v1 已支持字段。Kessoku 通过 DNS 连接 Agent 时，用
-`--tls-server-name`（或 `STARRY_CONTROL_AGENT_TLS_SERVER_NAME`）传入 allowlist 中完全
-相同的名字，使本地生成的 CSR 包含匹配 DNS SAN。首次配对中断会复用 durable pending
-instance UUID；rotation 校验既有 generated path binding，并保留已安装的 listen/
-local-control address、managed-config 大小上限与写策略。
-
-容器 identity/runtime state 必须位于
-`STARRY_PERSIST_ROOT/control/{state,identity,generated,shared}` 及
-`STARRY_PERSIST_ROOT/{config,relay-secrets}`。配对和启动拒绝 overlay/tmpfs 容器层、缺失
-显式 mount、不安全类型/mode 和漂移。原生/DEB 使用 `/etc/rustdesk-server-starry` 保存
-配置/身份，`/var/lib/rustdesk-server-starry` 保存状态。详见
-[Starry Pairing v1](../../reference/STARRY-PAIRING-v1.zh-CN.md)。
-
-配置 Relay enrollment CA 后，API 在 `/control/v1/relay-enrollments` 下增加 list/get 及
-write-enabled 的 `prepare`、`complete`、健康门控 `activate`、`revoke`。mutation 要求
-`starry.relay.enroll` scope；Relay endpoint、池、profile、限制和 digest 由 Agent 而非
-Kessoku/Broker 固定。registry 有界，完全相同重试幂等；list/get 不含 SP1 secret、
-telemetry secret、私钥或 CSR。
-
-撤销会先记录 terminal state，再删除精确当前 certificate、telemetry secret 和 claim
-marker；部分清理可重试，相同 node 的替换只可清理匹配且已 `revoked`/`expired` 的前任。
-active、未知、不匹配或并发变化的 claim 一律 fail closed。
-
-`activate` 不信任调用方提交的健康结论。它要求引用成功的 `config_apply` operation 与
-完整 HBBS activation ACK，再重新读取当前 `/relays` snapshot，并绑定精确 config
-generation 和 health snapshot ID；按不可变 enrollment profile 校验 Native、WSS、认证
-telemetry、capacity/draining 与 FastMedia UDP。
-
 ## 只读接入
 
 首次部署保持 `write_enabled: false`。Agent 仍正常认证请求，但只公布读取/模拟 capability，
@@ -128,23 +86,16 @@ telemetry、capacity/draining 与 FastMedia UDP。
    返回结构化数据；`/config` 包含精确 managed UTF-8 YAML 与 strong ETag，但绝不读取
    secret-file reference 指向的内容；每个 Relay 条目同时返回最近一次 WSS 握手观测到的
    HBBR Starry 精确版本，legacy 或尚未探测的 endpoint 返回 `null`；
-4. `POST /peers:verify` 使用 `starry.peer.verify` scope，只接受精确匹配的 peer ID、UUID、
-   activation epoch/ID 与至少一个当前 route lease；仅在该 HBBS Profile activation 仍有效时
-   返回 `registered: true`；
+4. `POST /peers:verify` 使用 `starry.peer.verify` 权限。只给 `id` 和 `uuid` 时，按持久注册的 ID 和完整 UUID 字节精确匹配。UUID 使用标准 Base64，支持官方客户端的 32 字节值，中心重启后仍可核验。
+   只要出现任何增强字段，就必须同时给出有效的 `activation_epoch`、`activation_id` 和 `route_leases`，按该实例的当前激活和租约核验。普通注册不能证明路由仍然活动。
+   同一证书 URI 与服务每分钟最多核验 120 次，与管理和 Fleet 同步分别计数。429 时按 `Retry-After` 秒数等待。只有成功响应中的 `instance_id` 与目标一致且 `registered` 为真，才能确认身份。
 5. `POST /allocations:simulate` 返回 trace，重复调用不改变 rotation/health/generation 或
    production counter；
 6. 公网无法访问 listener，HBBS `21115` 继续只在 loopback。
 
-patch-v1.3.1 的 schema 支持只有一个规范机器表达：`capabilities.config_schema: 5`。
-`config` 对象另外返回 `supported_schema_versions: [1,2,3,4,5]`、当前 active version 和
-精确 schema digest；Kessoku 不得从 Starry 版本字符串推断 schema。其他能力包含
-`relay_quality: 1`、`relay_active_probe: 1`、
+patch-v1.4.0 的能力发现包含 `relay_quality: 1`、`relay_active_probe: 1`、
 `relay_probe_protocol: 1`、`relay_load_protocol: 1`、`fast_relay_authorization: 1`、
-`fast_media_relay_udp: 1`、`relay_telemetry_schema: 2`、
-`starry_pairing: 1`、`relay_enrollment: 1`、`config_downgrade_preview: 1`、
-`profile_activation_lease: 1` 与 `peer_registry: 2`。只有 Agent write-enabled 且具有
-Relay CA 时才公布 enrollment write capability 与
-`relay_enrollment_health_activation: 1`。
+`profile_activation_lease: 1` 与 `peer_registry: 2`。
 `/relays` 响应包含聚合的 `quality`、`fast_relay` 和 `profile_activation` 运行
 对象。每个 Relay 返回显式 probe/load capability 版本、telemetry 观测时间/年龄/stale
 状态及当前是否为质量候选；质量计数聚合 accepted、late、invalid 与 binding mismatch，
@@ -152,21 +103,8 @@ Relay CA 时才公布 enrollment write capability 与
 节省尝试数、expanded decision/timeout、hysteresis/cache hit、duplicate 和 stage mismatch；
 绝不暴露客户端完整 IP、allocation/session UUID、stage token、nonce 或原始报告。极速 Relay 计数用于
 区分签发、完全重试复用、送达和 fail-closed 原因，绝不包含
-令牌、会话 UUID 或签名授权。Kessoku 以授权 capability 控制 FastCompat，并分别以
-schema v5、telemetry schema 2、typed Relay capability 和新鲜 UDP 健康控制 FastMedia，
-随后使用与其他配置相同的 validate/plan/apply/audit 事务。
-
-Agent 可无副作用预览/导出 v1.3.0 可读的 schema v4：
-
-```console
-starry-control-agent config downgrade --to-schema 4 --preview
-starry-control-agent config downgrade --to-schema 4 --output /safe/config-v4.yaml
-```
-
-它查询本机 HBBS/Relay telemetry；只有 FastMedia 策略已关闭、active authorization/
-allocation/stream 均为零、最新 grant 已过期，且所有提供的 Agent/Relay 证书至少剩余
-九十天才允许导出。输出不覆盖既有路径。`--runtime-state` 是显式审计的离线 override，
-不是普通路径。
+令牌、会话 UUID 或签名授权。Kessoku 应先检查 capability 与 schema v4 digest，再通过与
+其他配置相同的 validate/plan/apply/audit 事务提供 FastCompat 控制。
 
 Profile activation 计数区分 lease/ACK/续期/注销/清理、stale、rate、TTL 与有界容量结果，
 绝不包含 peer ID、UUID、public key、activation ID 或 route lease。Kessoku 应另外以
@@ -176,6 +114,99 @@ Profile activation 计数区分 lease/ACK/续期/注销/清理、stale、rate、
 
 每个响应包含 `X-Request-ID`；有效 W3C `traceparent` 会进入 mutation 的持久 audit。不得把
 用户 raw connection token 或极速 Relay 签名授权发送给该 API。
+
+## 按设备禁止接入
+
+仅在需要接入管理的实例上，在 Agent YAML 顶层设置 `peer_access_enabled: true` 并重启 Agent。
+默认关闭。该写权限独立于 `config.write_enabled`、Fleet 同步和身份核验。仅当 HBBS
+也支持本机 `peer.access` 时才公布 `capabilities.peer_access = 1`。沿用现有 mTLS、
+实例受众、签发者和获准客户端，以实际管理员为 `act.sub`，为此动作单独签发短期
+`scope: starry.peer.access`。普通上报服务继续仅用 `starry.peer.verify`。
+
+`POST /control/v1/peers:access` 请求示例为
+`{"id":"123456789","uuid":"AQIDBA==","blocked":true}`，使用实例内的真实注册值替换示例。
+解除时传 `false`。只接受这三个字段。核对回复中的 `instance_id`、`registered=true`
+及 `blocked` 与请求一致。未匹配返回两个 false 且不写入，不能视作解除成功。
+重复设置幂等，超时可重试。复原数据库会同时复原策略。停用接口不会解除禁止。
+
+禁止后 HBBS 拒绝该登记的新注册、续期、被寻址和新中继分配，使已有信令路由失效。
+普通登记核验仍可用于管理。增强租约不能因此绕过接入限制。独立匿名拨号只提供目标
+ID，无法确认主控身份，不能保证阻止此类外拨。不得用出口 IP 连带封禁其他设备。
+已建立的直连和中继数据流不会因此被强制断开。回退至不支持的 HBBS 将停止执行该策略。
+
+### 查询每个中心的接听状态
+
+保留 `peer_registry=2` 和 `peer_access=1`。同时收到 `peer_access_state=1`、`peer_access_scope=1`
+后才使用新接口。签发独立的 `starry.peer.read`，沿用 mTLS、JWT、实例受众与现有管理员身份。
+读权限不能改策略，写权限也不自动授予查询权限。查询、上报、管理分别限流。
+
+```http
+POST /control/v1/peers:state
+Content-Type: application/json
+
+{"instance_id":"49adbe35-d252-48ce-b0e4-63ca693ec4f7","id":"123456789","uuid":"AQIDBA=="}
+```
+
+这里只展示请求体和路径。UUID 填完整登记字节的标准 Base64，保留填充。实例不匹配返回 403，
+字段缺失或多余返回 400。Agent 核对实例后只向本机 `peer.state` 传 ID 和登记值。查询不刷新心跳。
+示例为已解除禁止且尚未重新登记的设备。
+
+```json
+{
+  "instance_id": "49adbe35-d252-48ce-b0e4-63ca693ec4f7",
+  "registered": true, "blocked": false, "ready": false,
+  "state": "awaiting_registration", "transport": "none",
+  "enforcement": {
+    "mode": "compat", "registration": "deny_when_blocked",
+    "target": "deny_when_blocked", "bound_source": "deny_when_blocked",
+    "verified_source": "unavailable", "unidentified_source": "compat",
+    "existing_sessions": "unaffected"
+  }
+}
+```
+
+| state | 页面提示与判断 |
+| --- | --- |
+| unregistered | 未登记或登记值不匹配。不返回其他身份的禁令 |
+| blocked | 已禁止。普通身份核验仍可匹配 |
+| awaiting_registration | 已恢复，等待同一设备完整注册。仅 RegisterPeer 会要求重发 RegisterPk。重复恢复和重启均不清除等待记录 |
+| ready | 信令可接听。当前有效 WebSocket 会话或原生路由分别返回 websocket、native。不保证认证、打洞、配对或首帧 |
+| offline | 有登记，无新鲜可寻址路由。除 ready 外 transport 均为 none |
+
+按实例分别确认写回执，再轮询只读状态，遇 429 退避。部分失败、无此能力、超时或不同中心
+结论不一致时逐项展示，不能推断全网已恢复。要拨号的中心返回 `ready=true` 后再提示可接听。
+等待时间由客户端决定，无固定秒数。
+
+### 可选来源证明
+
+默认不设置 HBBS 环境变量 `STARRY_SOURCE_POLICY_FILE`。此时保持原版匿名拨号兼容。
+拒绝注册和作为目标、拦截复用登记通道、验证独立来源、无来源处理和已建立会话分别见
+`enforcement`。登记通道仅关联当前连接和代次。普通 UDP 注册、登录令牌、显示名、IP、
+自报 ID、配对 UUID 均不能单独证明另一个拨号连接的设备身份。
+
+可在独立实例为该变量指定只读 JSON 文件并重启 HBBS。每台设备另配一个独立可信的
+Ed25519 密钥。由部署者核验设备后在该中心预置公钥和完整登记值，私钥留在设备。
+以下为结构示意，替换占位符后使用。文件错误、空列表、重复 ID 或重复公钥使启动失败。
+
+```json
+{"mode":"compat","devices":[{"id":"123456789","uuid":"AQIDBA==","public_key":"<32 字节 Ed25519 公钥的标准 Base64>"}]}
+```
+
+1. 配置后声明 `peer_source_proof=1`。用已验证服务端的 WSS 或 Secure TCP 连接发送空
+   `RendezvousMessage.PeerSource`（oneof 106）。HBBS 返回字段 1 的 32 字节随机挑战。
+2. 在同一连接 15 秒内回送字段 2 的设备 ID、字段 3 的 64 字节分离签名、字段 4 的原始
+   RendezvousMessage 字节。签名覆盖 ASCII `starry-source-v1`、一个零字节、挑战和原始字节，
+   顺序拼接。字段 1 留空。仅接受 PunchHoleRequest 或 RequestRelay，复用通道还要匹配当前绑定。
+   每个请求独立证明。挑战单次消费，验证失败不能在同一连接降级。原有授权与租约继续生效。
+3. `compat` 接受独立匿名请求，已核验来源被禁止时拒绝。匹配预置身份时
+   `verified_source=deny_when_blocked`。设备也可新开匿名连接，不能签收双向隔离。
+4. 只有显式选择 `strict` 才声明 `peer_source_strict=1` 并拒绝一切无证明的新拨号和中继申请。
+   现有官方 1.5.5、1.4.9 与 WebClient 不能主动拨号或发起文件连接，可能只显示连接错误。
+   先在隔离中心配合 Akari 或其他支持证明的客户端验证。撤销密钥须移除绑定并重启。
+   去掉变量并重启恢复默认兼容，数据库禁令仍在。
+
+严格模式只管理 HBBS 的新请求。HBBR 独立配对、既有直连与中继数据会话、直接访问 IP
+不在此边界内。完整隔离还需要客户端支持和中继独立验票或其他接入控制。
 
 ## 开启配置写入
 

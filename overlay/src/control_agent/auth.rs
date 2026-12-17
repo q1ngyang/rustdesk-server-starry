@@ -184,6 +184,9 @@ impl ServiceJwtVerifier {
                 status: 403,
             });
         }
+        if required_scope == "starry.fleet.sync" && claims.act.is_some() {
+            return Err(invalid_token());
+        }
         let actor = match claims.act {
             Some(actor) if bounded_identity(&actor.sub) => actor.sub,
             Some(_) => return Err(invalid_token()),

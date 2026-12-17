@@ -172,7 +172,7 @@ Rust 工具链要求同样适用。Overlay 锚点失败表示需要审查上游�
 Release；最终下载对象与 SBOM 再由 GitHub/Sigstore artifact attestation 和可移植 bundle
 覆盖。
 
-ARM 仅尽力保持源码兼容，Windows 构建是非阻断实验检查；两者都不进入 patch-v1.3.0 候选。
+ARM 仅尽力保持源码兼容，Windows 构建是非阻断实验检查；两者都不进入 patch-v1.4.0 候选。
 
 候选构建成功本身不会修改 Release、attestation store 或 GHCR package。部署验收仍由
 运维者负责。

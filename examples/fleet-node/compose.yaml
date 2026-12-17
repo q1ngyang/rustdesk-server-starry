@@ -1,0 +1,32 @@
+name: starry-fleet-node
+services:
+  hbbr:
+    image: ${STARRY_IMAGE:?use a verified local Starry 1.4.0 image}
+    command: ["hbbr"]
+    pull_policy: never
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      KESSOKU_URL: ${KESSOKU_URL:?set the HTTPS origin of Kessoku}
+      STARRY_PAIR_CODE_FILE: /run/secrets/pair.code
+      STARRY_FLEET_ALLOW: ${STARRY_FLEET_ALLOW:-}
+      STARRY_FLEET_IMAGE_DIGEST: ${STARRY_FLEET_IMAGE_DIGEST:-}
+      STARRY_FLEET_REPAIR: ${STARRY_FLEET_REPAIR:-0}
+    volumes:
+      - type: bind
+        source: ./data
+        target: /root
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./pair.code
+        target: /run/secrets/pair.code
+        read_only: true
+        bind: {create_host_path: false}
+    ports:
+      - "21117:21117/tcp"
+      - "127.0.0.1:21119:21119/tcp"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"

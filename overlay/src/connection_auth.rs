@@ -1174,8 +1174,8 @@ mod tests {
         runtime::Builder,
     };
     use rcgen::{
-        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
-        PKCS_ECDSA_P256_SHA256,
+        BasicConstraints, Certificate as GeneratedCertificate, CertificateParams,
+        ExtendedKeyUsagePurpose, IsCa, PKCS_ECDSA_P256_SHA256,
     };
     use rustls::{
         pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
@@ -1622,37 +1622,42 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-                let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+                let mut ca_params = CertificateParams::new(Vec::new());
+                ca_params.alg = &PKCS_ECDSA_P256_SHA256;
                 ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-                let ca = ca_params.self_signed(&ca_key).unwrap();
+                let ca = GeneratedCertificate::from_params(ca_params).unwrap();
 
-                let server_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-                let mut server_params =
-                    CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+                let mut server_params = CertificateParams::new(vec!["localhost".to_owned()]);
+                server_params.alg = &PKCS_ECDSA_P256_SHA256;
                 server_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-                let server_certificate = server_params
-                    .signed_by(&server_key, &ca, &ca_key)
-                    .unwrap();
+                let server_certificate =
+                    GeneratedCertificate::from_params(server_params).unwrap();
 
-                let client_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-                let mut client_params = CertificateParams::new(Vec::new()).unwrap();
+                let mut client_params = CertificateParams::new(Vec::new());
+                client_params.alg = &PKCS_ECDSA_P256_SHA256;
                 client_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-                let client_certificate = client_params
-                    .signed_by(&client_key, &ca, &ca_key)
-                    .unwrap();
+                let client_certificate =
+                    GeneratedCertificate::from_params(client_params).unwrap();
 
                 let directory = tempfile::tempdir().unwrap();
                 let ca_path = directory.path().join("ca.pem");
                 let client_path = directory.path().join("client.pem");
                 let client_key_path = directory.path().join("client-key.pem");
-                fs::write(&ca_path, ca.pem()).unwrap();
-                fs::write(&client_path, client_certificate.pem()).unwrap();
-                fs::write(&client_key_path, client_key.serialize_pem()).unwrap();
+                fs::write(&ca_path, ca.serialize_pem().unwrap()).unwrap();
+                fs::write(
+                    &client_path,
+                    client_certificate.serialize_pem_with_signer(&ca).unwrap(),
+                )
+                .unwrap();
+                fs::write(
+                    &client_key_path,
+                    client_certificate.serialize_private_key_pem(),
+                )
+                .unwrap();
 
                 let mut client_roots = RootCertStore::empty();
                 client_roots
-                    .add(CertificateDer::from(ca.der().to_vec()))
+                    .add(CertificateDer::from(ca.serialize_der().unwrap()))
                     .unwrap();
                 let verifier = WebPkiClientVerifier::builder(Arc::new(client_roots))
                     .build()
@@ -1661,10 +1666,10 @@ mod tests {
                     .with_client_cert_verifier(verifier)
                     .with_single_cert(
                         vec![CertificateDer::from(
-                            server_certificate.der().to_vec(),
+                            server_certificate.serialize_der_with_signer(&ca).unwrap(),
                         )],
                         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-                            server_key.serialize_der(),
+                            server_certificate.serialize_private_key_der(),
                         )),
                     )
                     .unwrap();

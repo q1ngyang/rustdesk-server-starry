@@ -1,0 +1,7 @@
+services:
+  hbbr:
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+      com.centurylinklabs.watchtower.scope: starry-external
+    environment:
+      STARRY_FLEET_UPGRADE_BACKEND: external_image

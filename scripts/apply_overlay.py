@@ -102,19 +102,23 @@ def copy_overlay(repo_root: Path, upstream: Path) -> None:
     shutil.copyfile(repo_root / "Cross.toml", upstream / "Cross.toml")
     shutil.copyfile(repo_root / "PATCH_VERSION", upstream / "PATCH_VERSION")
     shutil.copyfile(repo_root / "overlay/Cargo.lock", upstream / "Cargo.lock")
+    for module in ("fleet", "fleet_node"):
+        source = repo_root / "overlay/src" / module
+        shutil.copyfile(source.with_suffix(".rs"), upstream / "src" / f"{module}.rs")
+        if source.is_dir():
+            shutil.copytree(source, upstream / "src" / module, dirs_exist_ok=True)
     for name in (
         "allocation_explain.rs",
         "connection_auth.rs",
-        "config_downgrade.rs",
         "control_agent.rs",
         "database.rs",
-        "fast_media_relay.rs",
         "fast_relay.rs",
         "geo_relay.rs",
+        "identity.rs",
         "local_control.rs",
+        "offered_relays.rs",
+        "peer_admission.rs",
         "profile_activation.rs",
-        "pairing.rs",
-        "relay_enrollment.rs",
         "relay_observer.rs",
         "relay_quality.rs",
         "secure_tcp.rs",
@@ -309,7 +313,7 @@ def patch_dependencies(upstream: Path) -> None:
     production_only_dependencies = (
         'tokio-rustls = { version = "0.26", features = ["ring", "tls12"], default-features = false }',
         'tower = { version = "0.4", features = ["util"] }',
-        'x509-parser = { version = "0.16.0", features = ["verify"] }',
+        'x509-parser = "0.14"',
     )
     content = cargo.read_text(encoding="utf-8")
     dependencies_end = content.find("\n[dev-dependencies]")
@@ -318,21 +322,6 @@ def patch_dependencies(upstream: Path) -> None:
             line = dependency + "\n"
             if dependency not in content[:dependencies_end] and line in content[dependencies_end:]:
                 replace_once(cargo, line, "")
-                content = cargo.read_text(encoding="utf-8")
-                dependencies_end = content.find("\n[dev-dependencies]")
-
-    content = cargo.read_text(encoding="utf-8")
-    dependencies_end = content.find("\n[dev-dependencies]")
-    if dependencies_end >= 0:
-        for rcgen_dev in (
-            'rcgen = "0.9"\n',
-            'rcgen = "0.12.1"\n',
-            'rcgen = { version = "0.12.1", features = ["x509-parser"] }\n',
-            'rcgen = { version = "0.13.2", features = ["x509-parser"] }\n',
-        ):
-            position = content.find(rcgen_dev, dependencies_end)
-            if position >= 0:
-                replace_once(cargo, rcgen_dev, "")
                 content = cargo.read_text(encoding="utf-8")
                 dependencies_end = content.find("\n[dev-dependencies]")
 
@@ -345,6 +334,7 @@ def patch_dependencies(upstream: Path) -> None:
             'fs2 = "0.4"',
             (),
         ),
+        ("icu_normalizer", 'icu_normalizer = { version = "2.1", default-features = false, features = ["compiled_data"] }', 'fs2 = "0.4"', ()),
         ("libc", 'libc = "0.2"', 'hyper = { version = "0.14", features = ["server", "http1", "tcp"] }', ()),
         (
             "rustls",
@@ -364,28 +354,8 @@ def patch_dependencies(upstream: Path) -> None:
             'tokio-rustls = { version = "0.26", features = ["ring", "tls12"], default-features = false }',
             (),
         ),
-        (
-            "x509-parser",
-            'x509-parser = { version = "0.16.0", features = ["verify"] }',
-            'tower = { version = "0.4", features = ["util"] }',
-            (
-                'x509-parser = "0.14"',
-                'x509-parser = "0.15.1"',
-                'x509-parser = { version = "0.15.1", features = ["verify"] }',
-            ),
-        ),
-        (
-            "url",
-            'url = "2.2"',
-            'x509-parser = { version = "0.16.0", features = ["verify"] }',
-            (),
-        ),
-        (
-            "rcgen",
-            'rcgen = { version = "0.13.2", features = ["x509-parser"] }',
-            'url = "2.2"',
-            ('rcgen = { version = "0.12.1", features = ["x509-parser"] }',),
-        ),
+        ("x509-parser", 'x509-parser = "0.14"', 'tower = { version = "0.4", features = ["util"] }', ()),
+        ("url", 'url = "2.2"', 'x509-parser = "0.14"', ()),
     )
     for name, desired, after, accepted in dependency_chain:
         set_dependency(
@@ -424,15 +394,15 @@ def patch_dependencies(upstream: Path) -> None:
             replace_once(cargo, legacy, desired)
 
     content = cargo.read_text(encoding="utf-8")
-    final_dev = '[dev-dependencies]\ntempfile = "3.27"\n\n'
+    final_dev = (
+        '[dev-dependencies]\nrcgen = "0.12.1"\ntempfile = "3.27"\n\n'
+    )
     if final_dev not in content:
         legacy_dev = (
             '[dev-dependencies]\nrcgen = "0.9"\n\n',
             '[dev-dependencies]\nrcgen = "0.9"\n'
             'tokio-rustls = "0.23"\n\n',
             '[dev-dependencies]\nrcgen = "0.12.1"\n\n',
-            '[dev-dependencies]\nrcgen = "0.13.2"\n\n',
-            '[dev-dependencies]\ntempfile = "3.27"\n\n',
         )
         source = next((block for block in legacy_dev if block in content), None)
         if source is not None:
@@ -447,21 +417,15 @@ def patch_dependencies(upstream: Path) -> None:
             replace_once(
                 cargo,
                 'rcgen = "0.9"\n',
-                'tempfile = "3.27"\n',
+                'rcgen = "0.12.1"\ntempfile = "3.27"\n',
             )
         elif 'rcgen = "0.12.1"\n' in content and 'tempfile = "3.27"\n' not in content:
             replace_once(
                 cargo,
                 'rcgen = "0.12.1"\n',
-                'tempfile = "3.27"\n',
+                'rcgen = "0.12.1"\ntempfile = "3.27"\n',
             )
-        elif 'rcgen = "0.13.2"\n' in content and 'tempfile = "3.27"\n' not in content:
-            replace_once(
-                cargo,
-                'rcgen = "0.13.2"\n',
-                'tempfile = "3.27"\n',
-            )
-        elif 'tempfile = "3.27"\n' in content:
+        elif 'rcgen = "0.12.1"\n' in content and 'tempfile = "3.27"\n' in content:
             pass
         else:
             raise RuntimeError(
@@ -472,6 +436,44 @@ def patch_dependencies(upstream: Path) -> None:
 def patch_common(upstream: Path) -> None:
     common = upstream / "src/common.rs"
     content = common.read_text(encoding="utf-8")
+    if 'include!("identity.rs")' not in content:
+        replace_once(common, "    io::prelude::*,\n    io::Read,\n", "")
+        replace_between_once(common, "pub fn gen_sk(wait: u64)", "#[cfg(unix)]\npub async fn listen_signal", '''mod identity {
+    include!("identity.rs");
+}
+
+pub fn gen_sk(wait: u64) -> (String, Option<sign::SecretKey>) {
+    if wait > 0 && !std::path::Path::new("id_ed25519").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    }
+    match identity::load() {
+        Ok((pk, sk)) => (pk, Some(sk)),
+        Err(err) => {
+            eprintln!("Starry identity unavailable: {err}");
+            std::process::exit(1)
+        }
+    }
+}
+
+''')
+    utils = upstream / "src/utils.rs"
+    if "init-identity" not in utils.read_text():
+        replace_once(utils, "fn main() {", "mod identity;\n\nfn main() {")
+        replace_once(utils, "    genkeypair   ", "    hbbs-ready        Check the local HBBS listener on 21116\n    init-identity     Create or verify the local pair and print its public key\n    genkeypair   ")
+        replace_once(utils, '        "genkeypair" => gen_keypair(),', '''        "hbbs-ready" => {
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 21116));
+            if TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2)).is_err() {
+                process::exit(1);
+            }
+        }
+        "init-identity" => match identity::load() {
+            Ok((public, _)) => println!("{public}"),
+            Err(err) => {
+                eprintln!("Starry identity unavailable: {err}");
+                process::exit(1)
+            }
+        },
+        "genkeypair" => gen_keypair(),''')
     if "let arguments: Vec<(String, bool)>" not in content:
         replace_once(
             common,
@@ -526,13 +528,6 @@ def patch_common(upstream: Path) -> None:
 def patch_relay(upstream: Path) -> None:
     relay = upstream / "src/relay_server.rs"
     content = relay.read_text(encoding="utf-8")
-    if "stream.write(res.as_bytes()).await.ok();" in content:
-        replace_once(
-            relay,
-            "stream.write(res.as_bytes()).await.ok();",
-            "stream.write_all(res.as_bytes()).await.ok();",
-        )
-    content = relay.read_text(encoding="utf-8")
     if ".send(tungstenite::Message::Binary(bytes))" not in content:
         replace_once(
             relay,
@@ -570,7 +565,7 @@ def patch_relay(upstream: Path) -> None:
 def patch_relay_quality_hbbr(upstream: Path) -> None:
     relay = upstream / "src/relay_server.rs"
     content = relay.read_text(encoding="utf-8")
-    if "const STARRY_RELAY_TELEMETRY_SCHEMA: u32 =" in content:
+    if "const STARRY_RELAY_TELEMETRY_SCHEMA: u32 = 1;" in content:
         return
 
     if "protobuf::{Message as _, MessageField}," not in content:
@@ -628,29 +623,6 @@ def patch_relay_quality_hbbr(upstream: Path) -> None:
             legacy_capacity_parse,
             "    let tmp = std::env::var(\"STARRY_RELAY_MAX_SESSIONS\")\n"
             "        .map(|value| value.parse::<usize>().unwrap_or(0).min(u32::MAX as usize))\n",
-        )
-
-    content = relay.read_text(encoding="utf-8")
-    if '"STARRY_RELAY_CAPACITY_BANDWIDTH_BPS"' not in content:
-        replace_once(
-            relay,
-            "    if tmp > 0. {\n"
-            "        TOTAL_BANDWIDTH.store((tmp * 1024. * 1024.) as usize, Ordering::SeqCst);\n"
-            "    }\n\n"
-            "    log::info!(\n"
-            "        \"TOTAL_BANDWIDTH: {}Mb/s\",\n",
-            "    if tmp > 0. {\n"
-            "        TOTAL_BANDWIDTH.store((tmp * 1024. * 1024.) as usize, Ordering::SeqCst);\n"
-            "    }\n"
-            "    if let Some(capacity) = std::env::var(\"STARRY_RELAY_CAPACITY_BANDWIDTH_BPS\")\n"
-            "        .ok()\n"
-            "        .and_then(|value| value.parse::<usize>().ok())\n"
-            "        .filter(|value| *value > 0)\n"
-            "    {\n"
-            "        TOTAL_BANDWIDTH.store(capacity, Ordering::SeqCst);\n"
-            "    }\n\n"
-            "    log::info!(\n"
-            "        \"TOTAL_BANDWIDTH: {}Mb/s\",\n",
         )
 
     content = relay.read_text(encoding="utf-8")
@@ -956,7 +928,7 @@ mod starry_telemetry_tests {
 def patch_hbbr_telemetry_observability_v1(relay: Path) -> None:
     """Separate public probes from authenticated, bounded HBBR telemetry."""
     content = relay.read_text(encoding="utf-8")
-    if "const STARRY_RELAY_TELEMETRY_SCHEMA: u32 =" in content:
+    if "const STARRY_RELAY_TELEMETRY_SCHEMA: u32 = 1;" in content:
         return
 
     replace_once(
@@ -1028,7 +1000,7 @@ static TELEMETRY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static PENDING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static PROBE_PER_IP_PER_MINUTE: AtomicUsize = AtomicUsize::new(120);
 static PROBE_GLOBAL_PER_MINUTE: AtomicUsize = AtomicUsize::new(10_000);
-const STARRY_RELAY_TELEMETRY_SCHEMA: u32 = crate::fast_media_relay::TELEMETRY_SCHEMA_VERSION;
+const STARRY_RELAY_TELEMETRY_SCHEMA: u32 = 1;
 const TELEMETRY_AUTH_CLOCK_SKEW_SECONDS: u64 = 30;
 const TELEMETRY_REPLAY_CAPACITY: usize = 4_096;
 const PROBE_IP_BUCKET_CAPACITY: usize = 4_096;
@@ -1049,10 +1021,6 @@ const BANDWIDTH_EMA_ALPHA_BASIS_POINTS: u32 = 2_500;
     }
     let _ = &*TELEMETRY_AUTH_KEY;
     let key = get_server_sk(key);
-    if let Err(error) = crate::relay_enrollment::preflight(&key) {
-        bail!("Relay enrollment preflight failed: {error}");
-    }
-    crate::fast_media_relay::spawn(&key);
 ''',
     )
 
@@ -1314,34 +1282,9 @@ fn current_relay_load() -> StarryRelayLoad {
 
 fn telemetry_payload() -> String {
     let load = current_relay_load();
-    let fast_media = crate::fast_media_relay::runtime_snapshot();
     let draining = is_draining();
     let admission_open = !draining && load.active_sessions < load.capacity_sessions;
     let sequence = TELEMETRY_SEQUENCE.fetch_add(1, Ordering::SeqCst).saturating_add(1);
-    let fast_media_payload = serde_json::json!({
-        "protocol": crate::fast_media_relay::PROTOCOL_VERSION,
-        "enabled": fast_media.enabled,
-        "healthy": fast_media.healthy,
-        "udp_port": fast_media.udp_port.unwrap_or_default(),
-        "active_allocations": fast_media.active_allocations,
-        "active_streams": fast_media.active_streams,
-        "hello_accepted": fast_media.hello_accepted,
-        "cookie_rejected": fast_media.cookie_rejected,
-        "bind_succeeded": fast_media.bind_succeeded,
-        "bind_rejected": fast_media.bind_rejected,
-        "grant_rejected": fast_media.grant_rejected,
-        "role_mismatch": fast_media.role_mismatch,
-        "session_mismatch": fast_media.session_mismatch,
-        "allocation_mismatch": fast_media.allocation_mismatch,
-        "rebinds": fast_media.rebinds,
-        "forwarded_packets": fast_media.forwarded_packets,
-        "forwarded_bytes": fast_media.forwarded_bytes,
-        "dropped_packets": fast_media.dropped_packets,
-        "rate_limited": fast_media.rate_limited,
-        "replay_rejected": fast_media.replay_rejected,
-        "expired_allocations": fast_media.expired_allocations,
-        "listener_failures": fast_media.listener_failures,
-    });
     let payload = serde_json::json!({
         "telemetry_schema": STARRY_RELAY_TELEMETRY_SCHEMA,
         "process_instance_id": PROCESS_INSTANCE_ID.as_str(),
@@ -1351,7 +1294,6 @@ fn telemetry_payload() -> String {
         "version": starry_version(),
         "relay_probe_protocol": 1,
         "relay_load_protocol": 1,
-        "fast_media": fast_media_payload,
         "load_basis_points": load.load_basis_points,
         "active_sessions": load.active_sessions,
         "pending_pairs": PENDING_RELAY_PAIRS.load(Ordering::Relaxed).min(u32::MAX as usize) as u32,
@@ -1641,9 +1583,11 @@ async fn make_pair_(
                     if rf.uuid.is_empty() {
                         return;
                     }
-                    let pending = PEERS.lock().await.remove(&rf.uuid);
-                    if let Some(mut pending) = pending {
+                    // Looking up and enqueuing a waiter must be one operation.
+                    let mut peers = PEERS.lock().await;
+                    if let Some(mut pending) = peers.remove(&rf.uuid) {
                         atomic_saturating_sub(&PENDING_RELAY_PAIRS, 1);
+                        drop(peers);
                         let Some(mut load_guard) = RelayLoadGuard::try_new() else {
                             increment(&ADMISSION_REJECTIONS);
                             return;
@@ -1684,16 +1628,15 @@ async fn make_pair_(
                         let generation = PENDING_SEQUENCE
                             .fetch_add(1, Ordering::SeqCst)
                             .saturating_add(1);
-                        let replaced = PEERS.lock().await.insert(
+                        peers.insert(
                             rf.uuid.clone(),
                             PendingPeer {
                                 stream: Box::new(stream),
                                 generation,
                             },
                         );
-                        if replaced.is_none() {
-                            PENDING_RELAY_PAIRS.fetch_add(1, Ordering::SeqCst);
-                        }
+                        PENDING_RELAY_PAIRS.fetch_add(1, Ordering::SeqCst);
+                        drop(peers);
                         sleep(30.).await;
                         let mut peers = PEERS.lock().await;
                         let still_current = peers
@@ -1951,6 +1894,8 @@ def patch_relay_quality_proto(proto: Path, contract: Path) -> None:
         add_proto_field(proto, "RelayQualityDecision", field, tag)
 
     fields = (
+        ("PunchHoleRequest", "bool force_relay = 8;", 8),
+        ("PunchHole", "bool force_relay = 5;", 5),
         ("PunchHoleRequest", "uint32 relay_quality_protocol = 100;", 100),
         ("PunchHole", "RelayQualityOffer relay_quality_offer = 100;", 100),
         ("FetchLocalAddr", "RelayQualityOffer relay_quality_offer = 100;", 100),
@@ -2009,6 +1954,20 @@ def patch_relay_quality_proto(proto: Path, contract: Path) -> None:
         "RelayQualityCancel relay_quality_cancel = 105;",
         105,
     )
+    proof = """message PeerSource {
+  bytes challenge = 1;
+  string id = 2;
+  bytes signature = 3;
+  bytes request = 4;
+}"""
+    content = proto.read_text(encoding="utf-8")
+    if proof not in content:
+        if "message PeerSource " in content:
+            raise RuntimeError("incompatible PeerSource message")
+        proto.write_text(content.rstrip() + "\n\n" + proof + "\n", encoding="utf-8")
+    add_proto_oneof_arm(
+        proto, "RendezvousMessage", "union", "PeerSource peer_source = 106;", 106,
+    )
 
 
 def patch_fast_relay_proto(proto: Path, contract: Path) -> None:
@@ -2038,6 +1997,8 @@ def patch_fast_relay_proto(proto: Path, contract: Path) -> None:
 def patch_modules(upstream: Path) -> None:
     lib = upstream / "src/lib.rs"
     lib_text = lib.read_text(encoding="utf-8")
+    if "mod offered_relays;" not in lib_text:
+        replace_once(lib, "mod rendezvous_server;\n", "mod offered_relays;\nmod rendezvous_server;\n")
     if "mod starry_config;" not in lib_text:
         replace_once(
             lib,
@@ -2096,20 +2057,6 @@ def patch_modules(upstream: Path) -> None:
             "mod connection_auth;\npub mod control_agent;\n",
         )
     lib_text = lib.read_text(encoding="utf-8")
-    if "pub mod config_downgrade;" not in lib_text:
-        replace_once(
-            lib,
-            "pub mod control_agent;\n",
-            "pub mod config_downgrade;\npub mod control_agent;\n",
-        )
-    lib_text = lib.read_text(encoding="utf-8")
-    if "pub mod pairing;" not in lib_text:
-        replace_once(
-            lib,
-            "pub mod control_agent;\n",
-            "pub mod control_agent;\npub mod pairing;\n",
-        )
-    lib_text = lib.read_text(encoding="utf-8")
     if "mod local_control;" not in lib_text:
         replace_once(
             lib,
@@ -2130,21 +2077,6 @@ def patch_modules(upstream: Path) -> None:
             lib,
             "mod geo_relay;\n",
             "mod fast_relay;\nmod geo_relay;\n",
-        )
-    hbbr = upstream / "src/hbbr.rs"
-    hbbr_text = hbbr.read_text(encoding="utf-8")
-    if "mod fast_media_relay;" not in hbbr_text:
-        replace_once(
-            hbbr,
-            "mod common;\n",
-            "mod common;\nmod fast_media_relay;\n",
-        )
-    hbbr_text = hbbr.read_text(encoding="utf-8")
-    if "mod relay_enrollment;" not in hbbr_text:
-        replace_once(
-            hbbr,
-            "mod relay_server;\n",
-            "mod relay_enrollment;\nmod relay_server;\n",
         )
 
 
@@ -2171,6 +2103,10 @@ def patch_cli(upstream: Path) -> None:
 def patch_rendezvous(upstream: Path) -> None:
     rendezvous = upstream / "src/rendezvous_server.rs"
     content = rendezvous.read_text(encoding="utf-8")
+    # The fleet extension follows the static server pass and intentionally
+    # replaces its selection method. Protocol checks still run on each pass.
+    if "crate::fleet::initialize(" in content:
+        return
     full_starry_import = (
         "use crate::{allocation_explain, connection_auth, fast_relay, geo_relay, local_control, profile_activation, relay_observer, "
         "relay_quality, secure_tcp, starry_config, websocket_signal};"
@@ -2201,6 +2137,18 @@ def patch_rendezvous(upstream: Path) -> None:
             )
 
     content = rendezvous.read_text(encoding="utf-8")
+    if "offered_relays: Arc<" not in content:
+        replace_once(
+            rendezvous,
+            "    tcp_punch: Arc<Mutex<HashMap<SocketAddr, Sink>>>,\n",
+            "    offered_relays: Arc<std::sync::Mutex<crate::offered_relays::Offers>>,\n"
+            "    tcp_punch: Arc<Mutex<HashMap<SocketAddr, Sink>>>,\n",
+        )
+        replace_once(
+            rendezvous,
+            "        let mut rs = Self {\n",
+            "        let mut rs = Self {\n            offered_relays: Default::default(),\n",
+        )
     if "sync::{mpsc, oneshot, Mutex}" not in content:
         replace_once(
             rendezvous,
@@ -2963,6 +2911,7 @@ struct RelayApplyAck {
         pa: IpAddr,
         pb: IpAddr,
         requirement: websocket_signal::RelayRequirement,
+        scope: Option<crate::offered_relays::Scope>,
     ) -> String {
         let snapshot = relay_observer::snapshot();
         if !snapshot.is_consistent() {
@@ -2976,14 +2925,19 @@ struct RelayApplyAck {
             }
             return "".to_owned();
         }
-        if let Some(selection) = snapshot.select_geo(pa, pb, &eligible, requirement) {
-            return selection.relay;
+        let geo = snapshot.select_geo(pa, pb, &eligible, requirement).map(|s| s.relay);
+        let pick = || {
+            let i = if eligible.len() == 1 { 0 } else {
+                ROTATION_RELAY_SERVER.fetch_add(1, Ordering::SeqCst) % eligible.len()
+            };
+            eligible[i].clone()
+        };
+        if let Some(scope) = scope {
+            return self.offered_relays.lock().unwrap().select(
+                scope, snapshot.config_generation, &eligible, geo.as_deref(), Instant::now(), pick,
+            );
         }
-        if eligible.len() == 1 {
-            return eligible[0].clone();
-        }
-        let i = ROTATION_RELAY_SERVER.fetch_add(1, Ordering::SeqCst) % eligible.len();
-        eligible[i].clone()
+        geo.unwrap_or_else(pick)
     }
 '''
     if transport_relay_method not in content:
@@ -3191,10 +3145,14 @@ struct RelayApplyAck {
                         "status",
                         "relays",
                         "peer.verify",
+                        "peer.access",
+                        "peer.state",
                         "allocation.simulate",
                         "config.runtime_state",
                         "runtime.reload"
                     ],
+                    "source_proof": self.source_policy.enabled(),
+                    "source_strict": self.source_policy.strict(),
                     "limits": {"max_frame_bytes": local_control::MAX_FRAME_BYTES}
                 }),
             ),
@@ -3233,6 +3191,69 @@ struct RelayApplyAck {
                     }
                 }
             }
+            "peer.state" => {
+                let Some((id, uuid)) = peer_admission::state_key(&request.params) else {
+                    return local_control::Response::error(
+                        request_id, "REQUEST_INVALID", "Invalid peer state request", false,
+                    );
+                };
+                match self.admission_state(id, &uuid).await {
+                    Ok(value) => local_control::Response::success(request_id, value),
+                    Err(_) => local_control::Response::error(
+                        request_id, "STARRY_NOT_READY", "Peer registry unavailable", true,
+                    ),
+                }
+            }
+            "peer.access" => {
+                let params = &request.params;
+                let parsed = (|| {
+                    let id = params.get("id")?.as_str()?;
+                    let uuid = params.get("uuid")?.as_str()?;
+                    let blocked = params.get("blocked")?.as_bool()?;
+                    if params.as_object()?.len() != 3 || id.is_empty() || id.len() > 128
+                        || id.chars().any(char::is_control) || uuid.is_empty() || uuid.len() > 256
+                    {
+                        return None;
+                    }
+                    let bytes = base64::decode(uuid).ok().filter(|v| !v.is_empty())?;
+                    Some((id, bytes, blocked))
+                })();
+                let Some((id, uuid, blocked)) = parsed else {
+                    return local_control::Response::error(
+                        request_id, "REQUEST_INVALID", "Invalid peer access request", false,
+                    );
+                };
+                let _change = self.pm.db.access_change.write().await;
+                let Ok(registered) = self.pm.db.set_access(id.to_owned(), uuid, blocked).await else {
+                    return local_control::Response::error(
+                        request_id, "STARRY_NOT_READY", "Peer registry unavailable", true,
+                    );
+                };
+                if registered && blocked {
+                    if let Some(route) = websocket_signal::route(id).await {
+                        websocket_signal::remove_profile_route(
+                            id, route.generation, route.connection_id,
+                        ).await;
+                        profile_activation::disconnect_route(id, profile_activation::RouteKind::WebSocket {
+                            generation: route.generation, connection_id: route.connection_id,
+                        }).await;
+                    }
+                    if let Some(peer) = self.pm.get_in_memory(id).await {
+                        let address = {
+                            let mut peer = peer.write().await;
+                            peer.last_reg_time = get_expired_time();
+                            peer.route_generation = 0;
+                            std::mem::replace(&mut peer.socket_addr, "0.0.0.0:0".parse().unwrap())
+                        };
+                        profile_activation::disconnect_route(
+                            id, profile_activation::RouteKind::Native(address),
+                        ).await;
+                    }
+                }
+                local_control::Response::success(request_id, serde_json::json!({
+                    "registered": registered, "blocked": registered && blocked,
+                }))
+            }
             "peer.verify" => {
                 let peer_id = request.params.get("id").and_then(serde_json::Value::as_str);
                 let uuid = request.params.get("uuid").and_then(serde_json::Value::as_str);
@@ -3250,9 +3271,38 @@ struct RelayApplyAck {
                     .get("route_leases")
                     .and_then(serde_json::Value::as_array);
                 let registered = match (peer_id, uuid, activation_id, route_leases) {
-                    (Some(peer_id), Some(uuid), Some(activation_id), Some(route_leases))
-                        if !peer_id.is_empty()
+                    // Ordinary verification reads only committed registrations. Even a
+                    // null activation field disqualifies this two-key request.
+                    (Some(peer_id), Some(uuid), None, None)
+                        if request.params.as_object().is_some_and(|p| p.len() == 2)
+                            && !peer_id.is_empty()
                             && peer_id.len() <= 128
+                            && !peer_id.chars().any(char::is_control)
+                            && !uuid.is_empty()
+                            && uuid.len() <= 256 =>
+                    {
+                        let Ok(expected) = base64::decode(uuid) else {
+                            return local_control::Response::error(
+                                request_id, "REQUEST_INVALID", "Invalid registration encoding", false,
+                            );
+                        };
+                        match self.pm.db.get_peer(peer_id).await {
+                            Ok(Some(peer)) => peer.id == peer_id
+                                && peer.status != Some(0)
+                                && !peer.pk.is_empty()
+                                && !expected.is_empty()
+                                && peer.uuid == expected,
+                            Ok(None) => false,
+                            Err(_) => return local_control::Response::error(
+                                request_id, "STARRY_NOT_READY", "Peer registry unavailable", true,
+                            ),
+                        }
+                    }
+                    (Some(peer_id), Some(uuid), Some(activation_id), Some(route_leases))
+                        if request.params.as_object().is_some_and(|p| p.len() == 5)
+                            && !peer_id.is_empty()
+                            && peer_id.len() <= 128
+                            && !self.pm.db.blocked(peer_id)
                             && activation_epoch > 0
                             && !route_leases.is_empty()
                             && route_leases.len() <= 16 =>
@@ -3367,7 +3417,7 @@ struct RelayApplyAck {
             "    async fn check_cmd(&self, cmd: &str) -> String {\n",
             local_control_dispatch + "    async fn check_cmd(&self, cmd: &str) -> String {\n",
         )
-    elif '"peer.verify" =>' not in content or "let auth = connection_auth::status();" not in content:
+    elif '"peer.access" =>' not in content or "let auth = connection_auth::status();" not in content:
         replace_between_once(
             rendezvous,
             "    async fn handle_local_control_request(\n",
@@ -4132,11 +4182,14 @@ struct RelayApplyAck {
                         {
                             // https://github.com/rustdesk/rustdesk-server/issues/24
                             rr.relay_server = self.inner.local_ip.clone();
-                        } else if rr.relay_server == self.inner.local_ip {
+                        } else if requirement == websocket_signal::RelayRequirement::NativeOnly
+                            && rr.relay_server == self.inner.local_ip
+                        {
                             rr.relay_server = self.get_relay_server(
                                 effective_addr.ip(),
                                 controller_effective.ip(),
                                 requirement,
+                                None,
                             );
                         }
 '''
@@ -4248,10 +4301,19 @@ struct RelayApplyAck {
             let mut msg_out = RendezvousMessage::new();
             let peer_is_lan = self.is_lan(peer_effective_addr);
             let is_lan = self.is_lan(effective_addr);
+            let scope = (ph.relay_quality_protocol == 0).then(|| crate::offered_relays::Scope {
+                source: effective_addr.ip(),
+                target: peer_effective_addr.ip(),
+                target_route: peer_route_addr,
+                controller_ws: ws,
+                target_ws,
+                id: id.clone(),
+            });
             let mut relay_server = self.get_relay_server(
                 effective_addr.ip(),
                 peer_effective_addr.ip(),
                 requirement,
+                scope,
             );
             let force_websocket_relay =
                 requirement != websocket_signal::RelayRequirement::NativeOnly;
@@ -4274,6 +4336,7 @@ struct RelayApplyAck {
                 ph.nat_type = NatType::SYMMETRIC.into();
             }
             let same_intranet = !ws
+                && !ph.force_relay
                 && !target_ws
                 && (peer_is_lan && is_lan || {
                     match (peer_effective_addr, effective_addr) {
@@ -4622,7 +4685,7 @@ mod starry_allocation_tests {
         signal_transport: connection_auth::SignalTransport,
     ) -> bool {
 '''
-    if authenticated_signature not in content:
+    if authenticated_signature not in content and "channel: &mut peer_admission::Channel" not in content:
         replace_once(rendezvous, legacy_auth_signature, authenticated_signature)
 
     content = rendezvous.read_text(encoding="utf-8")
@@ -4791,7 +4854,7 @@ mod starry_allocation_tests {
     compact_call_with_transport = (
         "self.handle_tcp(&bytes, &mut sink, addr, addr, key, ws, signal_transport).await"
     )
-    if compact_call_with_transport not in content:
+    if compact_call_with_transport not in content and "ws, signal_transport, &mut channel).await" not in content:
         count = content.count(compact_call)
         if count != 3:
             raise RuntimeError(
@@ -5011,6 +5074,9 @@ def patch_profile_activation_hbbs(upstream: Path) -> None:
     rendezvous = upstream / "src/rendezvous_server.rs"
     peer_source = upstream / "src/peer.rs"
     peer_content = peer_source.read_text(encoding="utf-8")
+    registration_log = 'log::info!("update_pk {} {:?} {:?} {:?}", id, addr, uuid, pk);'
+    if registration_log in peer_content:
+        replace_once(peer_source, registration_log, 'log::debug!("Updating peer registration");')
     if "pub(crate) route_generation: u64," not in peer_content:
         replace_once(
             peer_source,
@@ -5901,7 +5967,15 @@ pub struct RendezvousServer {
                         },''',
         "profile_activation::RouteKind::WebSocket(token.generation),",
     )
-    if canonical_heartbeat in content:
+    access_heartbeat = canonical_heartbeat.replace(
+        "                    profile_activation::touch_route(",
+        """
+                    if self.unavailable(&token.peer_id) || !peer_admission::current(&token).await {
+                        break;
+                    }
+                    profile_activation::touch_route(""",
+    )
+    if canonical_heartbeat in content or access_heartbeat in content:
         pass
     elif legacy_canonical_heartbeat in content:
         replace_once(
@@ -6113,6 +6187,7 @@ def patch_relay_quality_rendezvous(upstream: Path) -> None:
             "                msg_out.set_punch_hole(PunchHole {\n"
             "                    socket_addr,\n"
             "                    nat_type: ph.nat_type,\n"
+            "                    force_relay: force_websocket_relay || ph.force_relay,\n"
             "                    relay_server,\n"
             "                    relay_quality_offer: MessageField::from_option(\n"
             "                        relay_quality_offer,\n"
@@ -6155,7 +6230,6 @@ def patch_relay_quality_rendezvous(upstream: Path) -> None:
             "            addr_a,\n"
             "            addr,\n"
             "            target_effective.ip(),\n"
-            "            &phs.id,\n"
             "            phs.relay_quality_report.clone().into_option(),\n"
             "        );\n"
             "        log::debug!(\n",
@@ -6185,7 +6259,6 @@ def patch_relay_quality_rendezvous(upstream: Path) -> None:
             "            addr_a,\n"
             "            addr,\n"
             "            target_effective.ip(),\n"
-            "            &la.id,\n"
             "            la.relay_quality_report.clone().into_option(),\n"
             "        );\n"
             "        log::debug!(\n",
@@ -6225,11 +6298,6 @@ def patch_relay_quality_rendezvous(upstream: Path) -> None:
             "                    let peer_id = rf.id.clone();\n"
             "                    let websocket_route = websocket_signal::route(&peer_id).await;\n"
             "                    let websocket_target = websocket_route.is_some();\n"
-            "                    let requirement = match (ws, websocket_target) {\n"
-            "                        (true, true) => websocket_signal::RelayRequirement::WebSocketOnly,\n"
-            "                        (true, false) | (false, true) => websocket_signal::RelayRequirement::Mixed,\n"
-            "                        (false, false) => websocket_signal::RelayRequirement::NativeOnly,\n"
-            "                    };\n"
             "                    let target = if let Some(route) = websocket_route.as_ref() {\n"
             "                        Some((route.route_addr, route.effective_ip))\n"
             "                    } else if let Some(peer) = self.pm.get_in_memory(&peer_id).await {\n"
@@ -6238,18 +6306,11 @@ def patch_relay_quality_rendezvous(upstream: Path) -> None:
             "                    } else {\n"
             "                        None\n"
             "                    };\n"
-            "                    let server_selected_relay = target.as_ref().map(|(_, target_ip)| {\n"
-            "                        self.get_relay_server(\n"
-            "                            effective_addr.ip(),\n"
-            "                            *target_ip,\n"
-            "                            requirement,\n"
-            "                        )\n"
-            "                    });\n"
-            "                    let quality_resolution = if let Some((_target_route, target_ip)) = target.as_ref() {\n"
+            "                    let quality_resolution = if let Some((_target_route, target_ip)) = target {\n"
             "                        relay_quality::select_for_request(\n"
             "                            route_addr,\n"
             "                            effective_addr.ip(),\n"
-            "                            *target_ip,\n"
+            "                            target_ip,\n"
             "                            &rf.uuid,\n"
             "                            rf.relay_quality_allocation_id.as_ref(),\n"
             "                            rf.relay_quality_report.clone().into_option(),\n"
@@ -6272,29 +6333,15 @@ def patch_relay_quality_rendezvous(upstream: Path) -> None:
             "                        relay_quality::RequestResolution::Pending\n"
             "                        | relay_quality::RequestResolution::Blocked => return true,\n"
             "                    };\n"
-            "                    if quality_selection.is_none() && fast_relay::enabled() {\n"
-            "                        if let Some(selected) = server_selected_relay.as_ref() {\n"
-            "                            rf.relay_server = selected.clone();\n"
-            "                        }\n"
-            "                    }\n"
-            "                    let fast_media_endpoint =\n"
-            "                        relay_observer::fast_media_endpoint(&rf.relay_server);\n"
-            "                    rf.fast_relay_authorization = target\n"
-            "                        .as_ref()\n"
-            "                        .and_then(|(_, target_ip)| {\n"
-            "                            fast_relay::authorization_for_request(\n"
-            "                                &rf.uuid,\n"
-            "                                effective_addr.ip(),\n"
-            "                                *target_ip,\n"
-            "                                &rf.relay_server,\n"
-            "                                signal_transport,\n"
-            "                                &decision,\n"
-            "                                quality_selection.as_ref(),\n"
-            "                                fast_media_endpoint,\n"
-            "                                self.inner.sk.as_ref(),\n"
-            "                            )\n"
-            "                        })\n"
-            "                        .unwrap_or_default();\n",
+            "                    rf.fast_relay_authorization = fast_relay::authorization_for_request(\n"
+            "                        &rf.uuid,\n"
+            "                        effective_addr.ip(),\n"
+            "                        signal_transport,\n"
+            "                        &decision,\n"
+            "                        quality_selection.as_ref(),\n"
+            "                        self.inner.sk.as_ref(),\n"
+            "                    )\n"
+            "                    .unwrap_or_default();\n",
         )
 
     content = rendezvous.read_text(encoding="utf-8")
@@ -6457,14 +6504,6 @@ def patch_relay_quality_rendezvous(upstream: Path) -> None:
         replace_once(
             rendezvous,
             "                    msg_out.set_relay_response(rr);\n",
-            "                    if let Some(server_selected_relay) =\n"
-            "                        fast_relay::selected_relay_for_response(\n"
-            "                            &rr.uuid,\n"
-            "                            effective_addr.ip(),\n"
-            "                        )\n"
-            "                    {\n"
-            "                        rr.relay_server = server_selected_relay;\n"
-            "                    }\n"
             "                    rr.fast_relay_authorization =\n"
             "                        fast_relay::authorization_for_response(\n"
             "                            &rr.uuid,\n"
@@ -6503,6 +6542,18 @@ def main() -> None:
     patch_rendezvous(upstream)
     patch_profile_activation_hbbs(upstream)
     patch_relay_quality_rendezvous(upstream)
+    lib = upstream / "src/lib.rs"
+    if "mod fleet;" not in lib.read_text(encoding="utf-8"):
+        replace_once(lib, "mod geo_relay;", "mod fleet;\npub mod fleet_node;\nmod geo_relay;")
+    import overlay_webrtc
+    import overlay_fleet_node
+    import overlay_fleet
+
+    overlay_webrtc.apply(upstream)
+    overlay_fleet_node.apply(upstream)
+    overlay_fleet.apply(upstream)
+    import overlay_peer_access
+    overlay_peer_access.apply(upstream)
     print(f"rustdesk-server-starry overlay applied to {upstream}")
 
 

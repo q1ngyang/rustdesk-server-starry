@@ -2,8 +2,8 @@
 set -eu
 umask 022
 
-if [ "$#" -lt 5 ] || [ "$#" -gt 6 ]; then
-    echo "usage: $0 <hbbs|hbbr|utils|agent> <binary> <amd64|arm64> <debian-version> <output-dir> [hbbr-relayctl-binary]" >&2
+if [ "$#" -ne 5 ]; then
+    echo "usage: $0 <hbbs|hbbr|utils|agent> <binary> <amd64|arm64> <debian-version> <output-dir>" >&2
     exit 64
 fi
 
@@ -12,7 +12,6 @@ binary="$2"
 architecture="$3"
 version="$4"
 output_dir="$5"
-companion_binary="${6:-}"
 
 case "$component" in
     hbbs)
@@ -24,14 +23,14 @@ case "$component" in
     hbbr)
         package="rustdesk-server-starry-hbbr"
         installed_binary="hbbr"
-        description="RustDesk HBBR with Starry telemetry and optional FastMedia UDP"
-        details="Compatible RustDesk Server HBBR with authenticated telemetry, bounded probes, SP1 enrollment tooling, and an optional AKR1 UDP media relay."
+        description="Starry HBBR with authenticated telemetry"
+        details="Mixed transport RustDesk Server HBBR built from the same pinned upstream revision as the Starry HBBS release."
         ;;
     utils)
         package="rustdesk-server-starry-utils"
         installed_binary="rustdesk-utils"
-        description="Unmodified RustDesk Server utilities bundled by Starry"
-        details="Unmodified official RustDesk Server utilities built from the same pinned upstream revision as the Starry HBBS release."
+        description="Starry identity and diagnostic utilities"
+        details="RustDesk Server utilities with persistent identity checks built from the same pinned upstream revision as the Starry HBBS release."
         ;;
     agent)
         package="rustdesk-server-starry-control-agent"
@@ -70,15 +69,40 @@ trap 'rm -rf "$build_root"' EXIT INT TERM
 package_root="$build_root/$package"
 mkdir -p "$package_root/DEBIAN" "$package_root/usr/bin" "$output_dir"
 install -m 0755 "$binary" "$package_root/usr/bin/$installed_binary"
-if [ "$component" = "hbbr" ]; then
-    if [ -z "$companion_binary" ] || [ ! -f "$companion_binary" ] || [ -L "$companion_binary" ]; then
-        echo "hbbr package requires the starry-relayctl companion binary" >&2
-        exit 66
-    fi
-    install -m 0755 "$companion_binary" "$package_root/usr/bin/starry-relayctl"
-elif [ -n "$companion_binary" ]; then
-    echo "a companion binary is valid only for the hbbr package" >&2
-    exit 64
+
+# Infer shared-library requirements from the actual staged ELF files. A static
+# musl build has no NEEDED entries; GNU builds must declare their minimum glibc
+# and libgcc (and any other linked runtime) instead of relying on the build host.
+# Cross/dynamic builds need matching dpkg-shlibdeps library metadata and fail
+# closed when it is unavailable; no guessed dependency versions are emitted.
+runtime_dependencies=""
+maintainer_dependencies=""
+if [ "$component" != utils ]; then
+    maintainer_dependencies=", python3-minimal"
+fi
+dynamic_binary=false
+for staged_binary in "$package_root"/usr/bin/*; do
+    dynamic_section="$(readelf -d "$staged_binary")"
+    case "$dynamic_section" in *'(NEEDED)'*) dynamic_binary=true ;; esac
+done
+if [ "$dynamic_binary" = true ]; then
+    mkdir -p "$build_root/debian"
+    cat > "$build_root/debian/control" <<EOF
+Source: rustdesk-server-starry
+Section: net
+Priority: optional
+Maintainer: rustdesk-server-starry maintainers
+
+Package: $package
+Architecture: $architecture
+Description: $description
+ $details
+EOF
+    runtime_fields="$(cd "$build_root" && dpkg-shlibdeps -O -e"$package_root/usr/bin/$installed_binary")"
+    case "$runtime_fields" in
+        shlibs:Depends=?*) runtime_dependencies=", ${runtime_fields#shlibs:Depends=}" ;;
+        *) echo "cannot determine runtime library dependencies" >&2; exit 65 ;;
+    esac
 fi
 
 cat > "$package_root/DEBIAN/control" <<EOF
@@ -88,7 +112,7 @@ Section: net
 Priority: optional
 Architecture: $architecture
 Maintainer: rustdesk-server-starry maintainers
-Depends: ca-certificates, adduser
+Depends: ca-certificates, adduser$maintainer_dependencies$runtime_dependencies
 Homepage: https://github.com/q1ngyang/rustdesk-server-starry
 Description: $description
  $details
@@ -111,69 +135,29 @@ set -e
 if ! getent group rustdesk-starry >/dev/null 2>&1; then
     addgroup --system rustdesk-starry
 fi
-install -d -o root -g rustdesk-starry -m 0750 /var/lib/rustdesk-server-starry
 if ! getent passwd rustdesk-starry >/dev/null 2>&1; then
     adduser --system --ingroup rustdesk-starry --home /var/lib/rustdesk-server-starry \
         --no-create-home --disabled-password rustdesk-starry
 fi
-install -d -o rustdesk-starry -g rustdesk-starry -m 0750 /var/lib/rustdesk-server-starry
 EOF
-    if [ "$component" = "hbbr" ]; then
-        cat >> "$package_root/DEBIAN/postinst" <<'EOF'
-install -d -o rustdesk-starry -g rustdesk-starry -m 0750 \
-    /var/lib/rustdesk-server-starry/relay
-EOF
-    fi
-    if [ "$component" = "hbbs" ] || [ "$component" = "agent" ]; then
-        cat >> "$package_root/DEBIAN/postinst" <<'EOF'
-install -d -o root -g rustdesk-starry -m 0770 \
-    /etc/rustdesk-server-starry/managed
-if [ -f /etc/rustdesk-server-starry/managed/config.yaml ]; then
-    chown rustdesk-starry:rustdesk-starry /etc/rustdesk-server-starry/managed/config.yaml
-    chmod 0640 /etc/rustdesk-server-starry/managed/config.yaml
-fi
-install -d -o rustdesk-starry -g rustdesk-starry -m 0700 \
-    /var/lib/rustdesk-server-starry/control \
-    /var/lib/rustdesk-server-starry/control/shared
-if [ ! -e /var/lib/rustdesk-server-starry/control/shared/local-control.token ]; then
-    umask 077
-    if [ -f /etc/rustdesk-server-starry/local-control.token ]; then
-        cp -p /etc/rustdesk-server-starry/local-control.token \
-            /var/lib/rustdesk-server-starry/control/shared/local-control.token
-    else
-        od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > \
-            /var/lib/rustdesk-server-starry/control/shared/local-control.token
-    fi
-fi
-chown rustdesk-starry:rustdesk-starry \
-    /var/lib/rustdesk-server-starry/control/shared/local-control.token
-chmod 0600 /var/lib/rustdesk-server-starry/control/shared/local-control.token
-EOF
-    fi
-    if [ "$component" = "agent" ]; then
-        cat >> "$package_root/DEBIAN/postinst" <<'EOF'
-install -d -o rustdesk-starry -g rustdesk-starry -m 0700 \
-    /var/lib/rustdesk-server-starry/control \
-    /var/lib/rustdesk-server-starry/control/state \
-    /var/lib/rustdesk-server-starry/control/shared \
-    /var/lib/rustdesk-server-starry/config-history \
-    /var/lib/rustdesk-server-starry/relay-secrets
-install -d -o root -g rustdesk-starry -m 0750 \
-    /etc/rustdesk-server-starry/control-identity
-chown root:rustdesk-starry /etc/rustdesk-server-starry/control-agent.yaml
-chmod 0640 /etc/rustdesk-server-starry/control-agent.yaml
-EOF
-    fi
+    # The code is embedded in dpkg-owned metadata, never imported from a
+    # service-writable directory. Isolated Python ignores cwd/PYTHONPATH.
+    printf "/usr/bin/python3 -I - '%s' <<'STARRY_STATE_PY'\n" "$component" >> "$package_root/DEBIAN/postinst"
+    cat "$repo_root/packaging/systemd/prepare-state.py" >> "$package_root/DEBIAN/postinst"
     cat >> "$package_root/DEBIAN/postinst" <<'EOF'
-if command -v systemctl >/dev/null 2>&1; then
+STARRY_STATE_PY
+EOF
+    cat >> "$package_root/DEBIAN/postinst" <<EOF
+service='$service'
+component='$component'
+EOF
+    cat "$repo_root/packaging/systemd/service-intent.sh" >> "$package_root/DEBIAN/postinst"
+    cat >> "$package_root/DEBIAN/postinst" <<'EOF'
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload || true
-EOF
-    if [ "$component" != "agent" ]; then
-        cat >> "$package_root/DEBIAN/postinst" <<EOF
-    systemctl enable --now $service.service || true
-EOF
+    if [ "${1:-}" = configure ]; then
+        restore_or_initialize_intent "$@"
     fi
-    cat >> "$package_root/DEBIAN/postinst" <<'EOF'
 fi
 exit 0
 EOF
@@ -182,12 +166,28 @@ EOF
     cat > "$package_root/DEBIAN/prerm" <<EOF
 #!/bin/sh
 set -e
-if [ "\${1:-}" = remove ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl disable --now $service.service || true
+service='$service'
+component='$component'
+EOF
+    cat "$repo_root/packaging/systemd/service-intent.sh" >> "$package_root/DEBIAN/prerm"
+    cat >> "$package_root/DEBIAN/prerm" <<'EOF'
+if [ "${1:-}" = remove ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    save_remove_intent
+    systemctl stop "$service.service" || true
 fi
 exit 0
 EOF
     chmod 0755 "$package_root/DEBIAN/prerm"
+
+    cat > "$package_root/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+fi
+exit 0
+EOF
+    chmod 0755 "$package_root/DEBIAN/postrm"
 fi
 
 if [ "$component" = "agent" ]; then

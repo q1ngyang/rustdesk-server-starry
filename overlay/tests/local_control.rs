@@ -50,7 +50,13 @@ fn framed_loopback_control_is_structured_bounded_and_legacy_is_disabled() {
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(&root).unwrap();
             let config = root.join("config.yaml");
-            fs::write(&config, "version: 3\nrelay_servers:\n  - 127.0.0.1:21117\n").unwrap();
+            let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let relay = listener.local_addr().unwrap().to_string();
+            fs::write(
+                &config,
+                format!("version: 3\nrelay_servers:\n  - {relay}\n"),
+            )
+            .unwrap();
             let token_file = root.join("local-control.token");
             fs::write(&token_file, format!("{LOCAL_AUTH_TOKEN}\n")).unwrap();
             #[cfg(unix)]
@@ -187,7 +193,24 @@ connection_auth:
             )
             .await;
             assert_eq!(retained["result"]["config_generation"], 1);
-            assert_eq!(retained["result"]["relays"][0]["id"], "127.0.0.1:21117");
+            assert_eq!(retained["result"]["relays"][0]["id"], relay);
+            drop(listener);
+            timeout(9000, async {
+                loop {
+                    let current = request(
+                        address,
+                        json!({"request_id":"request-offline","method":"relays","params":{}}),
+                        false,
+                    )
+                    .await;
+                    if current["result"]["relays"][0]["native"]["state"] == "offline" {
+                        break;
+                    }
+                    sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("single unavailable relay remained eligible");
 
             let oversized = oversized_request(address).await;
             assert_eq!(oversized["ok"], false);

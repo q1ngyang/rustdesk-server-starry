@@ -1,7 +1,7 @@
 mod auth;
+mod fleet_v2;
 mod config_store;
 mod local_client;
-mod relay_enrollment;
 
 use auth::{AuthFailure, ControlPrincipal, ServiceJwtVerifier};
 use axum::{
@@ -20,10 +20,6 @@ use hbb_common::tokio::{
 };
 use hyper::body::HttpBody as _;
 use hyper::service::service_fn;
-use relay_enrollment::{
-    EnrollmentError, RelayEnrollmentActivateRequest, RelayEnrollmentCompleteRequest,
-    RelayEnrollmentPrepareRequest, RelayEnrollmentRevokeRequest, RelayEnrollmentStore,
-};
 use rustls::{
     pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
     server::WebPkiClientVerifier,
@@ -40,7 +36,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
@@ -49,17 +45,15 @@ use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 const CONTROL_BODY_LIMIT: u64 = 1024 * 1024 + 4096;
 const MAX_CONNECTIONS: usize = 256;
 const CONNECTION_DEADLINE_SECONDS: u64 = 30;
-const SHUTDOWN_DEADLINE_SECONDS: u64 = 8;
 const REQUESTS_PER_MINUTE: u32 = 120;
-const STARRY_PATCH_VERSION: &str = "1.3.1";
-const CONTROL_SCHEMA: &str = include_str!("../contracts/config/v5/config.schema.json");
-const CONTROL_UI_SCHEMA: &str = include_str!("../contracts/config/v5/config.ui-schema.json");
+const CONTROL_SCHEMA: &str = include_str!("../contracts/config/v4/config.schema.json");
+const CONTROL_UI_SCHEMA: &str = include_str!("../contracts/config/v4/config.ui-schema.json");
 
 fn starry_version() -> String {
     format!(
         "{}-patch-v{}",
         env!("CARGO_PKG_VERSION"),
-        STARRY_PATCH_VERSION
+        include_str!("../PATCH_VERSION").trim()
     )
 }
 
@@ -70,6 +64,10 @@ struct AgentConfig {
     instance_id_file: String,
     listen: SocketAddr,
     tls: TlsConfig,
+    #[serde(default)]
+    fleet_sync_enabled: bool,
+    #[serde(default)]
+    peer_access_enabled: bool,
     service_jwt: ServiceJwtConfig,
     local_control: LocalControlConfig,
     config: ManagedConfig,
@@ -110,13 +108,14 @@ struct ManagedConfig {
 }
 
 struct AgentState {
+    fleet_sync_enabled: bool,
+    peer_access_enabled: bool,
     instance_id: String,
     local_address: SocketAddr,
     max_config_bytes: usize,
     write_enabled: bool,
     verifier: ServiceJwtVerifier,
     transactions: Arc<ConfigTransactions>,
-    relay_enrollments: Option<Arc<RelayEnrollmentStore>>,
     rate: Mutex<HashMap<String, RateWindow>>,
 }
 
@@ -148,6 +147,8 @@ struct Problem {
     request_id: String,
     retryable: bool,
     errors: Vec<Value>,
+    #[serde(skip)]
+    retry_after: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -181,16 +182,46 @@ struct RuntimeReloadRequest {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum PeerAccessRequest {
+    Set {
+        id: String,
+        uuid: String,
+        blocked: bool,
+    },
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PeerVerifyRequest {
+struct PeerStateRequest {
+    instance_id: String,
     id: String,
     uuid: String,
-    #[serde(default)]
-    activation_epoch: u64,
-    #[serde(default)]
-    activation_id: String,
-    #[serde(default)]
-    route_leases: Vec<String>,
+}
+
+// Presence is significant. Never fill omitted activation fields or let a
+// partial activation fall through to a persistent registration lookup.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum PeerVerifyRequest {
+    Registered {
+        id: String,
+        uuid: String,
+    },
+    Active {
+        id: String,
+        uuid: String,
+        activation_epoch: u64,
+        activation_id: String,
+        route_leases: Vec<String>,
+    },
+}
+
+/// Structural validation only. Do not create instance state or open a listener.
+pub fn check_config(path: String) -> Result<(), &'static str> {
+    let raw = fs::read(path).map_err(|_| "CONFIG_UNREADABLE")?;
+    let config: AgentConfig = serde_yml::from_slice(&raw).map_err(|_| "CONFIG_INVALID")?;
+    validate_config(&config).map_err(|_| "CONFIG_INVALID")
 }
 
 pub async fn run(config_path: impl AsRef<Path>) -> Result<(), String> {
@@ -206,46 +237,14 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<(), String> {
     validate_config(&config)?;
     let base = config_path.parent().unwrap_or_else(|| Path::new("."));
     let instance_path = resolve_path(base, &config.instance_id_file);
-    let local_token_path = resolve_path(base, &config.local_control.token_file);
-    let tls_key_path = resolve_path(base, &config.tls.key_file);
-    let managed_config_path = resolve_path(base, &config.config.path);
-    let backup_dir = resolve_path(base, &config.config.backup_dir);
-    for directory in [
-        instance_path.parent(),
-        local_token_path.parent(),
-        tls_key_path.parent(),
-        managed_config_path.parent(),
-    ] {
-        crate::pairing::validate_persistent_directory(
-            directory.ok_or_else(|| "control Agent persistent path has no parent".to_owned())?,
-        )?;
-    }
-    // A first start is allowed to create the transaction history directory,
-    // but only after proving that its existing parent is on durable storage.
-    // ConfigTransactions then creates every child with private permissions.
-    let backup_persistence_anchor = if backup_dir.exists() {
-        backup_dir.as_path()
-    } else {
-        backup_dir
-            .parent()
-            .ok_or_else(|| "control Agent backup path has no parent".to_owned())?
-    };
-    crate::pairing::validate_persistent_directory(backup_persistence_anchor)?;
     let instance_id = load_or_create_instance_id(&instance_path)?;
-    let relay_enrollments = RelayEnrollmentStore::open(
-        instance_id.clone(),
-        &instance_path,
-        &tls_key_path,
-        &local_token_path,
-    )?
-    .map(Arc::new);
-    local_client::configure_auth_token_file(local_token_path)?;
+    local_client::configure_auth_token_file(resolve_path(base, &config.local_control.token_file))?;
     let verifier = ServiceJwtVerifier::load(&config.service_jwt, base, &instance_id)?;
     let tls = load_tls(&config.tls, base)?;
     let transactions = ConfigTransactions::open(
         instance_id.clone(),
-        managed_config_path,
-        backup_dir,
+        resolve_path(base, &config.config.path),
+        resolve_path(base, &config.config.backup_dir),
         config.config.max_bytes,
     )?;
     if config.config.write_enabled {
@@ -254,13 +253,14 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<(), String> {
     let allowed_sans: HashSet<String> =
         config.tls.allowed_client_uri_sans.iter().cloned().collect();
     let state = Arc::new(AgentState {
+        fleet_sync_enabled: config.fleet_sync_enabled,
+        peer_access_enabled: config.peer_access_enabled,
         instance_id,
         local_address: config.local_control.address,
         max_config_bytes: config.config.max_bytes,
         write_enabled: config.config.write_enabled,
         verifier,
         transactions,
-        relay_enrollments,
         rate: Mutex::new(HashMap::new()),
     });
     let instance_id = state.instance_id.clone();
@@ -276,19 +276,31 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<(), String> {
         config.listen
     );
 
-    let shutdown = crate::common::listen_signal();
-    hbb_common::tokio::pin!(shutdown);
+    #[cfg(unix)]
+    let mut terminate = {
+        use hbb_common::tokio::signal::unix::{signal, SignalKind};
+        signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM listener: {err}"))?
+    };
     loop {
-        let (stream, _) = hbb_common::tokio::select! {
-            signal = &mut shutdown => {
-                signal.map_err(|err| format!("control Agent shutdown signal failed: {err}"))?;
-                hbb_common::log::info!("Starry Control Agent stopping after shutdown signal");
-                break;
+        #[cfg(unix)]
+        let accepted = hbb_common::tokio::select! {
+            biased;
+            _ = terminate.recv() => {
+                // Stop accepting first. Each in-flight request holds a permit until
+                // its response is complete, including durable config operations.
+                drop(listener);
+                let _all = timeout(
+                    Duration::from_secs(25),
+                    permits.acquire_many(MAX_CONNECTIONS as u32),
+                ).await.map_err(|_| "Agent shutdown timed out with pending requests")?
+                    .map_err(|_| "Agent request semaphore closed")?;
+                return Ok(());
             }
-            accepted = listener.accept() => {
-                accepted.map_err(|err| format!("control Agent accept failed: {err}"))?
-            }
+            result = listener.accept() => result,
         };
+        #[cfg(not(unix))]
+        let accepted = listener.accept().await;
+        let (stream, _) = accepted.map_err(|err| format!("control Agent accept failed: {err}"))?;
         let Ok(permit) = permits.clone().try_acquire_owned() else {
             continue;
         };
@@ -322,6 +334,12 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<(), String> {
                     if let Ok(value) = HeaderValue::from_str(&response_request_id) {
                         response.headers_mut().insert("x-request-id", value);
                     }
+                    // The Agent handles exactly one request per TLS connection.
+                    // Tell HTTP/1.1 pools before they schedule the following POST.
+                    response.headers_mut().insert(
+                        hyper::header::CONNECTION,
+                        HeaderValue::from_static("close"),
+                    );
                     Ok::<_, Infallible>(response)
                 }
             });
@@ -335,128 +353,17 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<(), String> {
             drop(permit);
         });
     }
-
-    drop(listener);
-    match timeout(
-        Duration::from_secs(SHUTDOWN_DEADLINE_SECONDS),
-        permits.acquire_many_owned(MAX_CONNECTIONS as u32),
-    )
-    .await
-    {
-        Ok(Ok(_)) => hbb_common::log::info!("Starry Control Agent stopped cleanly"),
-        Ok(Err(_)) => return Err("control Agent connection semaphore closed".to_owned()),
-        Err(_) => hbb_common::log::warn!(
-            "Starry Control Agent reached its bounded connection drain deadline"
-        ),
-    }
-    Ok(())
-}
-
-/// Queries HBBS over its authenticated loopback control socket and reduces the
-/// response to the bounded, non-sensitive state required by schema downgrade.
-pub async fn collect_fast_media_drain_state(
-    config_path: impl AsRef<Path>,
-) -> Result<Value, String> {
-    let config_path = config_path.as_ref();
-    let raw = fs::read(config_path).map_err(|_| "downgrade_agent_config_unreadable".to_owned())?;
-    let config: AgentConfig =
-        serde_yml::from_slice(&raw).map_err(|_| "downgrade_agent_config_invalid".to_owned())?;
-    validate_config(&config).map_err(|_| "downgrade_agent_config_invalid".to_owned())?;
-    let base = config_path.parent().unwrap_or_else(|| Path::new("."));
-    let token_path = resolve_path(base, &config.local_control.token_file);
-    let request_id = new_request_id();
-    let snapshot = local_client::call_with_token_file(
-        config.local_control.address,
-        &request_id,
-        "relays",
-        json!({}),
-        &token_path,
-    )
-    .await
-    .map_err(|error| format!("fast_media_drain_runtime_unavailable:{}", error.code))?;
-    fast_media_drain_state_from_snapshot(&snapshot, unix_seconds())
-}
-
-fn fast_media_drain_state_from_snapshot(
-    snapshot: &Value,
-    observed_at_unix: u64,
-) -> Result<Value, String> {
-    let fast_relay = snapshot
-        .get("fast_relay")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "fast_media_drain_runtime_invalid".to_owned())?;
-    let runtime_enabled = fast_relay
-        .get("fast_media_v1_enabled")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| "fast_media_drain_runtime_invalid".to_owned())?;
-    let active_authorizations = fast_relay
-        .get("active_fast_media_authorizations")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "fast_media_drain_runtime_invalid".to_owned())?;
-    let last_expiry = fast_relay
-        .get("last_fast_media_authorization_expires_at_unix")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "fast_media_drain_runtime_invalid".to_owned())?;
-    let relays = snapshot
-        .get("relays")
-        .and_then(Value::as_array)
-        .filter(|relays| relays.len() <= 4096)
-        .ok_or_else(|| "fast_media_drain_runtime_invalid".to_owned())?;
-    let mut active_allocations = 0_u64;
-    let mut active_streams = 0_u64;
-    for relay in relays {
-        let fast_media = relay
-            .get("fast_media_udp")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "fast_media_drain_runtime_invalid".to_owned())?;
-        let configured = fast_media
-            .get("configured_port")
-            .is_some_and(|value| !value.is_null())
-            || fast_media.get("enabled").and_then(Value::as_bool) == Some(true);
-        if !configured {
-            continue;
-        }
-        let fresh = relay.pointer("/websocket/stale").and_then(Value::as_bool) == Some(false);
-        if !fresh {
-            return Err("fast_media_drain_telemetry_stale".to_owned());
-        }
-        let allocations = fast_media
-            .get("active_allocations")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| "fast_media_drain_telemetry_incomplete".to_owned())?;
-        let streams = fast_media
-            .get("active_streams")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| "fast_media_drain_telemetry_incomplete".to_owned())?;
-        active_allocations = active_allocations
-            .checked_add(allocations)
-            .ok_or_else(|| "fast_media_drain_runtime_invalid".to_owned())?;
-        active_streams = active_streams
-            .checked_add(streams)
-            .ok_or_else(|| "fast_media_drain_runtime_invalid".to_owned())?;
-    }
-    Ok(json!({
-        "version": 1,
-        "observed_at_unix": observed_at_unix,
-        "fast_media_runtime_enabled": runtime_enabled,
-        "fast_media_active_allocations": active_allocations,
-        "fast_media_active_authorizations": active_authorizations,
-        "fast_media_active_streams": active_streams,
-        "last_fast_media_authorization_expires_at_unix": last_expiry
-    }))
-}
-
-fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 fn router(state: Arc<AgentState>) -> Router {
     Router::new()
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
+        .route("/control/v2/fleet/capabilities", get(fleet_v2::dispatch))
+        .route("/control/v2/fleet/operations/capabilities", get(fleet_v2::dispatch))
+        .route("/control/v2/fleet/relays", get(fleet_v2::dispatch))
+        .route("/control/v2/fleet/decisions", get(fleet_v2::dispatch))
+        .route("/control/v2/:action", post(fleet_v2::dispatch))
         .route("/control/v1/capabilities", get(capabilities))
         .route("/control/v1/status", get(status))
         .route("/control/v1/relays", get(relays))
@@ -464,11 +371,6 @@ fn router(state: Arc<AgentState>) -> Router {
         .route("/control/v1/config", get(config_get))
         .route("/control/v1/config/history", get(config_history))
         .route("/control/v1/operations/:id", get(operation_get))
-        .route("/control/v1/relay-enrollments", get(relay_enrollment_list))
-        .route(
-            "/control/v1/relay-enrollments/:id",
-            get(relay_enrollment_get),
-        )
         // matchit 0.5 treats every colon in a route pattern as a wildcard,
         // including the literal action separator used by this API. One exact
         // action dispatcher preserves the public paths without ambiguous routes.
@@ -486,17 +388,16 @@ async fn control_action(
 ) -> Response {
     let request_id = request_id(&headers);
     let (scope, mutation) = match action.as_str() {
+        "fleet:sync" if state.fleet_sync_enabled => ("starry.fleet.sync", false),
         "peers:verify" => ("starry.peer.verify", false),
+        "peers:state" if state.peer_access_enabled => ("starry.peer.read", false),
+        "peers:access" if state.peer_access_enabled => ("starry.peer.access", false),
         "allocations:simulate" => ("starry.relay.simulate", false),
         "config:validate" => ("starry.config.validate", false),
         "config:plan" => ("starry.config.plan", true),
         "config:apply" => ("starry.config.apply", true),
         "config:rollback" => ("starry.config.rollback", true),
         "runtime:reload" => ("starry.runtime.reload", true),
-        "relay-enrollments:prepare" => ("starry.relay.enroll", true),
-        "relay-enrollments:complete" => ("starry.relay.enroll", true),
-        "relay-enrollments:activate" => ("starry.relay.enroll", true),
-        "relay-enrollments:revoke" => ("starry.relay.enroll", true),
         _ => return not_found(headers).await.into_response(),
     };
     if let Err(problem) = verify_principal(&state, &certificate, &headers, scope, &request_id) {
@@ -570,25 +471,16 @@ async fn control_action(
         };
     }
     match action.as_str() {
+        "fleet:sync" => decoded!(crate::fleet::Snapshot, fleet_sync),
         "peers:verify" => decoded!(PeerVerifyRequest, peer_verify),
+        "peers:state" => decoded!(PeerStateRequest, peer_state),
+        "peers:access" => decoded!(PeerAccessRequest, peer_access),
         "allocations:simulate" => decoded!(Value, simulate),
         "config:validate" => decoded!(ConfigCandidate, config_validate),
         "config:plan" => decoded!(ConfigCandidate, config_plan),
         "config:apply" => decoded!(ConfigApplyRequest, config_apply),
         "config:rollback" => decoded!(ConfigRollbackRequest, config_rollback),
         "runtime:reload" => decoded!(RuntimeReloadRequest, runtime_reload),
-        "relay-enrollments:prepare" => {
-            decoded!(RelayEnrollmentPrepareRequest, relay_enrollment_prepare)
-        }
-        "relay-enrollments:complete" => {
-            decoded!(RelayEnrollmentCompleteRequest, relay_enrollment_complete)
-        }
-        "relay-enrollments:activate" => {
-            decoded!(RelayEnrollmentActivateRequest, relay_enrollment_activate)
-        }
-        "relay-enrollments:revoke" => {
-            decoded!(RelayEnrollmentRevokeRequest, relay_enrollment_revoke)
-        }
         _ => not_found(headers).await.into_response(),
     }
 }
@@ -648,9 +540,8 @@ async fn capabilities(
     let active_schema = runtime
         .get("schema_version")
         .and_then(Value::as_u64)
-        .unwrap_or(5);
+        .unwrap_or(4);
     let mut capabilities = json!({
-        "config_schema": 5,
         "relay_inventory": 1,
         "allocation_simulation": 1,
         "connection_auth": 1,
@@ -658,30 +549,35 @@ async fn capabilities(
         "relay_active_probe": 1,
         "relay_probe_protocol": 1,
         "relay_load_protocol": 1,
-        "relay_telemetry_schema": 2,
+        "relay_telemetry_schema": 1,
         "fast_relay_authorization": 1,
-        "fast_media_relay_udp": 1,
-        "starry_pairing": 1,
-        "config_downgrade_preview": 1,
         "profile_activation_lease": 1,
         "peer_registry": 2
     });
+    if state.peer_access_enabled {
+        let local = local_client::call(state.local_address, &request_id, "capabilities", json!({}))
+            .await
+            .map_err(|error| ApiProblem::from_agent(error, request_id.clone()))?;
+        if local["methods"].as_array().is_some_and(|methods| methods.iter().any(|m| m == "peer.access")) {
+            capabilities["peer_access"] = json!(1);
+            if local["methods"].as_array().is_some_and(|methods| methods.iter().any(|m| m == "peer.state")) {
+                capabilities["peer_access_state"] = json!(1);
+                capabilities["peer_access_scope"] = json!(1);
+                if local["source_proof"] == true {
+                    capabilities["peer_source_proof"] = json!(1);
+                    if local["source_strict"] == true {
+                        capabilities["peer_source_strict"] = json!(1);
+                    }
+                }
+            }
+        }
+    }
     if state.write_enabled {
         let object = capabilities
             .as_object_mut()
             .expect("static capabilities value is an object");
         object.insert("config_transaction".to_owned(), json!(1));
         object.insert("config_rollback".to_owned(), json!(1));
-    }
-    if state.relay_enrollments.is_some() {
-        let object = capabilities
-            .as_object_mut()
-            .expect("static capabilities value is an object");
-        object.insert("relay_enrollment".to_owned(), json!(1));
-        if state.write_enabled {
-            object.insert("relay_enrollment_write".to_owned(), json!(1));
-            object.insert("relay_enrollment_health_activation".to_owned(), json!(1));
-        }
     }
     Ok(Json(json!({
         "protocol": {"name": "starry-control", "version": "1.0.0", "major": 1},
@@ -693,7 +589,7 @@ async fn capabilities(
         },
         "capabilities": capabilities,
         "config": {
-            "supported_schema_versions": [1, 2, 3, 4, 5],
+            "supported_schema_versions": [1, 2, 3, 4],
             "active_schema_version": active_schema,
             "schema_digest": digest(CONTROL_SCHEMA.as_bytes())
         },
@@ -721,54 +617,13 @@ async fn relays(
     proxy_empty(state, certificate, headers, "starry.relay.read", "relays").await
 }
 
-async fn relay_enrollment_list(
+// Fleet authority never enables YAML mutation, even for the same caller.
+async fn fleet_sync(
     Extension(state): Extension<Arc<AgentState>>,
     Extension(certificate): Extension<ClientCertificate>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiProblem> {
-    let request_id = request_id(&headers);
-    authorize(
-        &state,
-        &certificate,
-        &headers,
-        "starry.relay.read",
-        &request_id,
-    )?;
-    let store = enrollment_store(&state, &request_id)?;
-    let records = store
-        .list()
-        .map_err(|error| ApiProblem::from_enrollment(error, request_id))?;
-    Ok(Json(json!({"version": 1, "items": records})))
-}
-
-async fn relay_enrollment_get(
-    Extension(state): Extension<Arc<AgentState>>,
-    Extension(certificate): Extension<ClientCertificate>,
-    headers: HeaderMap,
-    AxumPath(id): AxumPath<String>,
-) -> Result<Json<Value>, ApiProblem> {
-    let request_id = request_id(&headers);
-    authorize(
-        &state,
-        &certificate,
-        &headers,
-        "starry.relay.read",
-        &request_id,
-    )?;
-    let record = enrollment_store(&state, &request_id)?
-        .get(&id)
-        .map_err(|error| ApiProblem::from_enrollment(error, request_id))?;
-    Ok(Json(
-        serde_json::to_value(record).map_err(|_| ApiProblem::internal(new_request_id()))?,
-    ))
-}
-
-async fn relay_enrollment_prepare(
-    Extension(state): Extension<Arc<AgentState>>,
-    Extension(certificate): Extension<ClientCertificate>,
-    headers: HeaderMap,
-    ContentLengthLimit(Json(request)): ContentLengthLimit<
-        Json<RelayEnrollmentPrepareRequest>,
+    ContentLengthLimit(Json(snapshot)): ContentLengthLimit<
+        Json<crate::fleet::Snapshot>,
         CONTROL_BODY_LIMIT,
     >,
 ) -> Result<Json<Value>, ApiProblem> {
@@ -777,131 +632,27 @@ async fn relay_enrollment_prepare(
         &state,
         &certificate,
         &headers,
-        "starry.relay.enroll",
+        "starry.fleet.sync",
         &request_id,
     )?;
-    let idempotency_key = required_idempotency_key(&headers, &request_id)?;
-    let result = enrollment_store(&state, &request_id)?
-        .prepare(request, &idempotency_key)
-        .map_err(|error| ApiProblem::from_enrollment(error, request_id))?;
-    Ok(Json(
-        serde_json::to_value(result).map_err(|_| ApiProblem::internal(new_request_id()))?,
-    ))
-}
-
-async fn relay_enrollment_complete(
-    Extension(state): Extension<Arc<AgentState>>,
-    Extension(certificate): Extension<ClientCertificate>,
-    headers: HeaderMap,
-    ContentLengthLimit(Json(request)): ContentLengthLimit<
-        Json<RelayEnrollmentCompleteRequest>,
-        CONTROL_BODY_LIMIT,
-    >,
-) -> Result<Json<Value>, ApiProblem> {
-    let request_id = request_id(&headers);
-    authorize(
-        &state,
-        &certificate,
-        &headers,
-        "starry.relay.enroll",
-        &request_id,
-    )?;
-    let result = enrollment_store(&state, &request_id)?
-        .complete(request)
-        .map_err(|error| ApiProblem::from_enrollment(error, request_id))?;
-    Ok(Json(
-        serde_json::to_value(result).map_err(|_| ApiProblem::internal(new_request_id()))?,
-    ))
-}
-
-async fn relay_enrollment_activate(
-    Extension(state): Extension<Arc<AgentState>>,
-    Extension(certificate): Extension<ClientCertificate>,
-    headers: HeaderMap,
-    ContentLengthLimit(Json(request)): ContentLengthLimit<
-        Json<RelayEnrollmentActivateRequest>,
-        CONTROL_BODY_LIMIT,
-    >,
-) -> Result<Json<Value>, ApiProblem> {
-    let request_id = request_id(&headers);
-    authorize(
-        &state,
-        &certificate,
-        &headers,
-        "starry.relay.enroll",
-        &request_id,
-    )?;
-    let operation = state
-        .transactions
-        .operation(&request.operation_id)
-        .map_err(|error| ApiProblem::from_transaction(error, request_id.clone()))?;
-    if operation.kind != "config_apply" || operation.state != "succeeded" {
+    if !state.fleet_sync_enabled || state.instance_id != snapshot.center_id {
         return Err(ApiProblem::new(
-            409,
-            "RELAY_ENROLLMENT_ACTIVATION_ACK_MISMATCH",
-            "Relay activation requires a succeeded configuration apply operation.",
+            403,
+            "SCOPE_DENIED",
+            "Fleet sync is not authorized for this instance.",
             false,
             request_id,
         ));
     }
-    let activation_ack = operation.activation_ack.as_ref().ok_or_else(|| {
-        ApiProblem::new(
-            409,
-            "RELAY_ENROLLMENT_ACTIVATION_ACK_MISMATCH",
-            "The configuration apply operation has no activation acknowledgement.",
-            false,
-            request_id.clone(),
-        )
-    })?;
-    let relay_snapshot = local_client::call(state.local_address, &request_id, "relays", json!({}))
-        .await
-        .map_err(|error| ApiProblem::from_agent(error, request_id.clone()))?;
-    let result = enrollment_store(&state, &request_id)?
-        .activate(request, activation_ack, &relay_snapshot)
-        .map_err(|error| ApiProblem::from_enrollment(error, request_id))?;
-    Ok(Json(
-        serde_json::to_value(result).map_err(|_| ApiProblem::internal(new_request_id()))?,
-    ))
-}
-
-async fn relay_enrollment_revoke(
-    Extension(state): Extension<Arc<AgentState>>,
-    Extension(certificate): Extension<ClientCertificate>,
-    headers: HeaderMap,
-    ContentLengthLimit(Json(request)): ContentLengthLimit<
-        Json<RelayEnrollmentRevokeRequest>,
-        CONTROL_BODY_LIMIT,
-    >,
-) -> Result<Json<Value>, ApiProblem> {
-    let request_id = request_id(&headers);
-    authorize(
-        &state,
-        &certificate,
-        &headers,
-        "starry.relay.enroll",
+    let result = local_client::call(
+        state.local_address,
         &request_id,
-    )?;
-    let result = enrollment_store(&state, &request_id)?
-        .revoke(request)
-        .map_err(|error| ApiProblem::from_enrollment(error, request_id))?;
-    Ok(Json(
-        serde_json::to_value(result).map_err(|_| ApiProblem::internal(new_request_id()))?,
-    ))
-}
-
-fn enrollment_store<'a>(
-    state: &'a AgentState,
-    request_id: &str,
-) -> Result<&'a RelayEnrollmentStore, ApiProblem> {
-    state.relay_enrollments.as_deref().ok_or_else(|| {
-        ApiProblem::new(
-            404,
-            "RELAY_ENROLLMENT_DISABLED",
-            "Relay enrollment is not configured for this Control Agent.",
-            false,
-            request_id.to_owned(),
-        )
-    })
+        "fleet.sync",
+        json!(snapshot),
+    )
+    .await
+    .map_err(|error| ApiProblem::from_agent(error, request_id))?;
+    Ok(Json(result))
 }
 
 async fn simulate(
@@ -929,6 +680,44 @@ async fn simulate(
     Ok(Json(result))
 }
 
+async fn peer_state(
+    Extension(state): Extension<Arc<AgentState>>,
+    Extension(certificate): Extension<ClientCertificate>,
+    headers: HeaderMap,
+    ContentLengthLimit(Json(params)): ContentLengthLimit<Json<PeerStateRequest>, CONTROL_BODY_LIMIT>,
+) -> Result<Json<Value>, ApiProblem> {
+    let request_id = request_id(&headers);
+    authorize(&state, &certificate, &headers, "starry.peer.read", &request_id)?;
+    if params.instance_id != state.instance_id {
+        return Err(ApiProblem::new(
+            403, "SCOPE_DENIED", "Wrong peer registry instance.", false, request_id,
+        ));
+    }
+    peer_command(&state, request_id, "peer.state", json!({
+        "id": params.id, "uuid": params.uuid,
+    })).await
+}
+
+async fn peer_access(
+    Extension(state): Extension<Arc<AgentState>>,
+    Extension(certificate): Extension<ClientCertificate>,
+    headers: HeaderMap,
+    ContentLengthLimit(Json(params)): ContentLengthLimit<
+        Json<PeerAccessRequest>,
+        CONTROL_BODY_LIMIT,
+    >,
+) -> Result<Json<Value>, ApiProblem> {
+    let request_id = request_id(&headers);
+    authorize(
+        &state,
+        &certificate,
+        &headers,
+        "starry.peer.access",
+        &request_id,
+    )?;
+    peer_command(&state, request_id, "peer.access", params).await
+}
+
 async fn peer_verify(
     Extension(state): Extension<Arc<AgentState>>,
     Extension(certificate): Extension<ClientCertificate>,
@@ -946,10 +735,19 @@ async fn peer_verify(
         "starry.peer.verify",
         &request_id,
     )?;
+    peer_command(&state, request_id, "peer.verify", params).await
+}
+
+async fn peer_command(
+    state: &AgentState,
+    request_id: String,
+    method: &str,
+    params: impl serde::Serialize,
+) -> Result<Json<Value>, ApiProblem> {
     let mut result = local_client::call(
         state.local_address,
         &request_id,
-        "peer.verify",
+        method,
         serde_json::to_value(params).map_err(|_| ApiProblem::internal(request_id.clone()))?,
     )
     .await
@@ -1472,7 +1270,12 @@ fn authorize(
     request_id: &str,
 ) -> Result<ControlPrincipal, ApiProblem> {
     let principal = verify_principal(state, certificate, headers, scope, request_id)?;
-    let key = format!("{}\0{}", principal.certificate_uri_san, principal.service);
+    // Device reports and management traffic must not starve each other or lease renewal.
+    let bucket = match scope {
+        "starry.fleet.sync" | "starry.peer.verify" | "starry.peer.read" => scope,
+        _ => "management",
+    };
+    let key = format!("{}\0{}\0{}", principal.certificate_uri_san, principal.service, bucket);
     let mut rate = state
         .rate
         .lock()
@@ -1486,13 +1289,15 @@ fn authorize(
         entry.requests = 0;
     }
     if entry.requests >= REQUESTS_PER_MINUTE {
-        return Err(ApiProblem::new(
+        let mut problem = ApiProblem::new(
             429,
             "REQUEST_INVALID",
             "The control request rate limit was exceeded.",
             true,
             request_id.to_owned(),
-        ));
+        );
+        problem.0.retry_after = Some(60u64.saturating_sub(entry.started.elapsed().as_secs()).max(1));
+        return Err(problem);
     }
     entry.requests += 1;
     hbb_common::log::info!(
@@ -1742,11 +1547,15 @@ impl ApiProblem {
             request_id,
             retryable,
             errors: Vec::new(),
+            retry_after: None,
         })
     }
 
     fn from_agent(error: AgentError, request_id: String) -> Self {
         let status = match error.code.as_str() {
+            "FLEET_CONFLICT" | "DOWNGRADE_BLOCKED" => 409,
+            "FLEET_INVALID" => 422,
+            "FLEET_UNAVAILABLE" => 503,
             "CONFIG_TOO_LARGE" => 413,
             "STARRY_NOT_READY" | "LOCAL_CONTROL_UNAVAILABLE" | "LOCAL_CONTROL_TIMEOUT" => 503,
             "IP_INVALID" | "TRANSPORT_INVALID" | "REQUEST_INVALID" => 400,
@@ -1776,16 +1585,6 @@ impl ApiProblem {
         .with_errors(error.errors)
     }
 
-    fn from_enrollment(error: EnrollmentError, request_id: String) -> Self {
-        Self::new(
-            error.status,
-            error.code,
-            error.detail,
-            error.retryable,
-            request_id,
-        )
-    }
-
     fn with_errors(mut self, errors: Vec<Value>) -> Self {
         self.0.errors = errors;
         self
@@ -1806,7 +1605,11 @@ impl IntoResponse for ApiProblem {
     fn into_response(self) -> Response {
         let status =
             StatusCode::from_u16(self.0.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let retry_after = self.0.retry_after.unwrap_or(5);
         let mut response = (status, Json(self.0)).into_response();
+        if matches!(status,StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE) {
+            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
+        }
         response.headers_mut().insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/problem+json"),
@@ -1862,73 +1665,7 @@ fn problem_title(code: &str) -> &'static str {
         "OPERATION_IN_PROGRESS" => "Operation in progress",
         "IDEMPOTENCY_KEY_REUSED" => "Idempotency key reused",
         "ROLLBACK_FAILED" => "Rollback failed",
-        "RELAY_ENROLLMENT_INVALID" => "Invalid Relay enrollment",
-        "RELAY_ENROLLMENT_CONFLICT"
-        | "RELAY_ENROLLMENT_BINDING_MISMATCH"
-        | "RELAY_ENROLLMENT_REPLAYED"
-        | "RELAY_ENROLLMENT_RECOVERY_EXPIRED"
-        | "RELAY_ENROLLMENT_PREAUTHORIZATION_REQUIRED"
-        | "RELAY_ENROLLMENT_ACTIVATION_CONFLICT"
-        | "RELAY_ENROLLMENT_STATE_MISMATCH"
-        | "RELAY_ENROLLMENT_ACTIVATION_ACK_MISMATCH"
-        | "RELAY_ENROLLMENT_HEALTH_MISMATCH"
-        | "RELAY_ENROLLMENT_ENDPOINT_DRIFT" => "Relay enrollment conflict",
-        "RELAY_ENROLLMENT_EXPIRED" => "Relay enrollment expired",
-        "RELAY_ENROLLMENT_CAPACITY" | "RELAY_ENROLLMENT_UNAVAILABLE" => {
-            "Relay enrollment unavailable"
-        }
-        "RELAY_ENROLLMENT_DISABLED" => "Relay enrollment disabled",
         "STARRY_NOT_READY" => "Starry is not ready",
         _ => "Invalid request",
-    }
-}
-
-#[cfg(test)]
-mod drain_state_tests {
-    use super::*;
-
-    fn snapshot(stale: bool, allocations: u64, streams: u64) -> Value {
-        json!({
-            "fast_relay": {
-                "fast_media_v1_enabled": false,
-                "active_fast_media_authorizations": 0,
-                "last_fast_media_authorization_expires_at_unix": 0
-            },
-            "relays": [{
-                "websocket": {"stale": stale},
-                "fast_media_udp": {
-                    "configured_port": 22119,
-                    "enabled": true,
-                    "active_allocations": allocations,
-                    "active_streams": streams
-                }
-            }, {
-                "websocket": {"stale": true},
-                "fast_media_udp": {
-                    "configured_port": null,
-                    "enabled": null,
-                    "active_allocations": null,
-                    "active_streams": null
-                }
-            }]
-        })
-    }
-
-    #[test]
-    fn downgrade_drain_state_is_bounded_and_aggregated() {
-        let state = fast_media_drain_state_from_snapshot(&snapshot(false, 2, 1), 42).unwrap();
-        assert_eq!(state["observed_at_unix"], 42);
-        assert_eq!(state["fast_media_active_allocations"], 2);
-        assert_eq!(state["fast_media_active_streams"], 1);
-        assert_eq!(state["fast_media_runtime_enabled"], false);
-        assert!(serde_json::to_string(&state).unwrap().len() < 512);
-    }
-
-    #[test]
-    fn downgrade_drain_state_rejects_stale_configured_relay() {
-        assert_eq!(
-            fast_media_drain_state_from_snapshot(&snapshot(true, 0, 0), 42).unwrap_err(),
-            "fast_media_drain_telemetry_stale"
-        );
     }
 }

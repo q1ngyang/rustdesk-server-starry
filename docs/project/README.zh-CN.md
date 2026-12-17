@@ -23,10 +23,11 @@ Starry 为 **HBBS** 增加以下能力：
 - 验证 `/ws/relay` 的证书和可用状态；
 - 面向 Akari 的候选 Relay 主动探测，以双端 RTT、jitter、loss 和可信 HBBR load 综合
   评分，并使用网段缓存、迟滞和单 Relay 兼容兜底；
-- 可选的 Akari FastCompat 短期授权，由 HBBS 在连接鉴权通过并选定中继节点后签发；
+- 面向 Akari P2P 极速模式的默认关闭短期 Ed25519 FastCompat 授权；只有鉴权严格允许且
+  最终 Relay 选择完成后才签发，首个 v1 版本明确关闭 FastMedia Relay UDP；
 - 面向 Akari 的 generation-safe Profile Activation Lease，包括匹配 Ready ACK 后提交、
   仅当前 lease 显式注销、有上限的已验证快速重新注册，并保持官方客户端默认兼容；
-- 所有相关子系统确认后才启用新配置，失败时保留上一次有效配置；
+- 配置结构版本 4：只有所有相关子系统确认成功后才启用新配置，失败时保留最近一次有效配置；
 - 对原生 TCP、Secure TCP 和 WSS 上的 `PunchHoleRequest` 与直接
   `RequestRelay` 提供可选的 Ed25519 连接令牌认证；UDP 不支持发起这种已认证连接；
 - 提供只读中继状态快照、不影响线上状态的分配模拟，以及由 mTLS、按权限划分的服务
@@ -37,11 +38,15 @@ Starry 为 **HBBS** 增加以下能力：
 | 组件 | Starry 范围 | 部署责任 |
 | --- | --- | --- |
 | HBBS | 由 Starry 扩展层修改 | 运行 Starry 镜像或发布物中的 `hbbs`。 |
-| HBBR | 中继转发、质量探测和认证遥测 | 部署与 HBBS 同一版本的 Starry HBBR。公开探测结果不含负载详情。 |
-| 管理代理 | 可选的 Linux 组件 | HBBS 本地控制保持仅本机可用；管理代理只通过私有 mTLS 管理通道访问，默认禁止写入配置。 |
+| HBBR | 公开探测与认证遥测 | 保留上游字节转发数据路径，响应不含负载明细的 Akari 探测消息；有界会话数和带宽遥测仅供 HBBS 认证拉取。使用同一 Starry 镜像或发布物中附带的 HBBR。 |
+| 管理代理 | 可选 Starry 组件；仅支持 Linux | HBBS 本地控制保持仅本机可用；管理代理只通过私有 mTLS 管理通道访问，默认禁止写入配置。 |
 | 账户/API 服务 | 不包含 | 可搭配兼容的第三方 API；推荐同一开发者维护的 Kessoku。 |
 
-账户 API 登录、HBBS 信令连接、可选的 Starry 管理接口与 HBBR 数据转发是相互独立的协议层。
+账户 API 登录、HBBS 信令连接、可选的 Starry 管理接口与 HBBR 数据转发是相互独立的
+协议层。原版桌面客户端可以常开 WebSocket。在可信 WSS 入口启用
+[WebRTC 信令](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Home)，客户端优先选择可用直连，同时准备中继。
+
+使用官方 RustDesk 1.5.5 或更新的桌面客户端。首次部署完整站点时，可从 [Kessoku 安装向导](https://github.com/q1ngyang/rustdesk-api-kessoku/blob/master/examples/guided/README.zh-CN.md) 开始。仅需独立中继时，请参阅[受管节点部署](../examples/fleet-node/README.zh-CN.md)。
 
 在 [GitHub Releases](https://github.com/q1ngyang/rustdesk-server-starry/releases) 查看各版本更新说明，
 下载 Linux x86_64 二进制文件和 amd64 DEB 安装包。

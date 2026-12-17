@@ -205,7 +205,7 @@ SBOM are covered by GitHub/Sigstore artifact attestations and portable bundles.
 The workflow never moves or replaces the annotated source tag.
 
 ARM remains best-effort source compatibility, and the Windows build is an
-experimental non-blocking check. Neither enters the patch-v1.3.0 candidate.
+experimental non-blocking check. Neither enters the patch-v1.4.0 candidate.
 
 A successful candidate build does not itself change a Release, attestation
 store, or GHCR package. Deployment acceptance remains the operator's

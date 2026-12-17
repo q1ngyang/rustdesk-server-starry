@@ -1,13 +1,11 @@
 mod relay_health;
 mod routing;
 mod session;
+pub(crate) mod webrtc;
 
 use crate::starry_config::{self, WebSocketSignalConfig};
 use hbb_common::{
-    log,
-    protobuf::Message as _,
-    rendezvous_proto::RendezvousMessage,
-    tokio::{net::TcpStream, sync::mpsc},
+    log, protobuf::Message as _, rendezvous_proto::RendezvousMessage, tokio::net::TcpStream,
 };
 use ipnetwork::IpNetwork;
 use std::{
@@ -33,6 +31,7 @@ pub(crate) enum RelayRequirement {
     NativeOnly,
     WebSocketOnly,
     Mixed,
+    MixedControllerWs,
 }
 
 impl RelayRequirement {
@@ -128,12 +127,19 @@ pub(crate) fn next_connection_id() -> u64 {
     NEXT_CONNECTION_ID.fetch_add(1, Ordering::SeqCst)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Upgrade {
+    pub(crate) effective_addr: SocketAddr,
+    pub(crate) browser: bool,
+    pub(crate) trusted_wss: bool,
+}
+
 pub(crate) fn inspect_upgrade(
     uri: &http::Uri,
     headers: &http::HeaderMap,
     direct_addr: SocketAddr,
     config: &WebSocketSignalConfig,
-) -> Result<SocketAddr, String> {
+) -> Result<Upgrade, String> {
     if uri.path() != "/ws/id" || uri.query().is_some() {
         return Err("WebSocket Signal requires the exact /ws/id path".to_owned());
     }
@@ -164,9 +170,20 @@ pub(crate) fn inspect_upgrade(
             })
             .unwrap_or(false)
     });
+    let browser = headers.contains_key(http::header::ORIGIN);
     if !trusted {
-        return Ok(direct_addr);
+        return Ok(Upgrade {
+            effective_addr: direct_addr,
+            browser,
+            trusted_wss: false,
+        });
     }
+    // The TLS terminator must replace this header, not append to it.
+    let mut protocols = headers.get_all("X-Forwarded-Proto").iter();
+    let trusted_wss = protocols
+        .next()
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"https"))
+        && protocols.next().is_none();
 
     let forwarded_ip = if let Some(value) = headers.get("X-Real-IP") {
         let value = value
@@ -197,26 +214,26 @@ pub(crate) fn inspect_upgrade(
     } else {
         None
     };
-    Ok(SocketAddr::new(
-        forwarded_ip.unwrap_or_else(|| direct_addr.ip()),
-        direct_addr.port(),
-    ))
+    Ok(Upgrade {
+        effective_addr: SocketAddr::new(
+            forwarded_ip.unwrap_or_else(|| direct_addr.ip()),
+            direct_addr.port(),
+        ),
+        browser,
+        trusted_wss,
+    })
 }
 
 pub(crate) fn transport(
     connection_id: u64,
     capacity: usize,
-) -> (WsWriteTransport, mpsc::Receiver<PrivateOutboundFrame>) {
-    let (writer, receiver) = session::WsWriteTransport::channel(connection_id, capacity);
-    // The private type is exposed only inside this parent module and its injected caller.
-    (writer, receiver)
+) -> (WsWriteTransport, session::Queues) {
+    session::WsWriteTransport::channel(connection_id, capacity)
 }
-
-pub(crate) type PrivateOutboundFrame = session::OutboundFrame;
 
 pub(crate) async fn writer_loop(
     sink: hbb_common::futures_util::stream::SplitSink<WebSocketStream<TcpStream>, Message>,
-    receiver: mpsc::Receiver<PrivateOutboundFrame>,
+    receiver: session::Queues,
     writer: WsWriteTransport,
 ) {
     session::writer_loop(sink, receiver, writer).await;
@@ -237,6 +254,12 @@ pub(crate) async fn remove_connection(route_addr: SocketAddr, connection_id: u64
 
 pub(crate) async fn connection_effective(route_addr: SocketAddr) -> Option<SocketAddr> {
     routing::connection_effective(route_addr).await
+}
+
+pub(crate) async fn is_browser_route(route_addr: SocketAddr) -> bool {
+    routing::connection_writer(route_addr)
+        .await
+        .is_some_and(|writer| writer.browser)
 }
 
 pub(crate) async fn is_websocket_route(route_addr: SocketAddr) -> bool {
@@ -342,6 +365,7 @@ pub(crate) async fn status(native_online: &[String]) -> String {
     let _ = writeln!(output, "native_evictions_total: {}", routing.evicted);
     let _ = writeln!(output, "timeouts_total: {}", routing.timed_out);
     let _ = writeln!(output, "slow_consumers_total: {}", routing.slow_consumers);
+    webrtc::status(&mut output);
     for endpoint in relay_health::snapshots() {
         let native_status = if native.contains(&endpoint.relay.to_ascii_lowercase()) {
             "healthy"
@@ -377,13 +401,56 @@ mod tests {
     }
 
     #[test]
+    fn webrtc_desktop_ingress_requires_unambiguous_trusted_https() {
+        let uri = "/ws/id".parse().unwrap();
+        let loopback = "[::ffff:127.0.0.1]:40212".parse().unwrap();
+        let remote = "192.0.2.55:40212".parse().unwrap();
+        let mut headers = http::HeaderMap::new();
+        let mut allowed = config();
+        let parsed = inspect_upgrade(&uri, &headers, loopback, &allowed).unwrap();
+        assert!(!parsed.trusted_wss);
+        headers.insert("X-Forwarded-Proto", "https".parse().unwrap());
+        assert!(
+            !inspect_upgrade(&uri, &headers, remote, &allowed)
+                .unwrap()
+                .trusted_wss
+        );
+        let parsed = inspect_upgrade(&uri, &headers, loopback, &allowed).unwrap();
+        assert!(parsed.trusted_wss && !parsed.browser);
+        headers.append("X-Forwarded-Proto", "https".parse().unwrap());
+        assert!(
+            !inspect_upgrade(&uri, &headers, loopback, &allowed)
+                .unwrap()
+                .trusted_wss
+        );
+        headers.insert("X-Forwarded-Proto", "http, https".parse().unwrap());
+        assert!(
+            !inspect_upgrade(&uri, &headers, loopback, &allowed)
+                .unwrap()
+                .trusted_wss
+        );
+        allowed
+            .allowed_origins
+            .push("https://browser.example.test".to_owned());
+        headers.insert("Origin", "https://browser.example.test".parse().unwrap());
+        headers.insert("X-Forwarded-Proto", "https".parse().unwrap());
+        assert!(
+            inspect_upgrade(&uri, &headers, loopback, &allowed)
+                .unwrap()
+                .browser
+        );
+    }
+
+    #[test]
     fn untrusted_peer_cannot_spoof_forwarded_ip() {
         let uri: http::Uri = "/ws/id".parse().unwrap();
         let mut headers = http::HeaderMap::new();
         headers.insert("X-Real-IP", "198.51.100.7".parse().unwrap());
         let direct: SocketAddr = "203.0.113.9:32100".parse().unwrap();
         assert_eq!(
-            inspect_upgrade(&uri, &headers, direct, &config()).unwrap(),
+            inspect_upgrade(&uri, &headers, direct, &config())
+                .unwrap()
+                .effective_addr,
             direct
         );
     }
@@ -395,7 +462,9 @@ mod tests {
         headers.insert("X-Real-IP", "198.51.100.7".parse().unwrap());
         let direct: SocketAddr = "127.0.0.1:32100".parse().unwrap();
         assert_eq!(
-            inspect_upgrade(&uri, &headers, direct, &config()).unwrap(),
+            inspect_upgrade(&uri, &headers, direct, &config())
+                .unwrap()
+                .effective_addr,
             "198.51.100.7:32100".parse().unwrap()
         );
     }
@@ -407,7 +476,9 @@ mod tests {
         headers.insert("X-Real-IP", "198.51.100.8".parse().unwrap());
         let direct: SocketAddr = "[::ffff:127.0.0.1]:32101".parse().unwrap();
         assert_eq!(
-            inspect_upgrade(&uri, &headers, direct, &config()).unwrap(),
+            inspect_upgrade(&uri, &headers, direct, &config())
+                .unwrap()
+                .effective_addr,
             "198.51.100.8:32101".parse().unwrap()
         );
     }
@@ -453,7 +524,6 @@ mod tests {
             relay: "relay.example.test:21117".to_owned(),
             url: "wss://relay.example.test/ws/relay".to_owned(),
             telemetry_secret_file: None,
-            fast_media_udp_port: None,
         });
         assert!(!config.enabled);
         assert!(!prepare(&config, false).unwrap().health_enabled);

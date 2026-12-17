@@ -1,0 +1,77 @@
+{
+  "capabilities": {
+    "center_id": "00000001-1111-4111-8111-111111111111",
+    "revision": 27,
+    "relay_inventory": 1
+  },
+  "inventory": {
+    "center_id": "00000001-1111-4111-8111-111111111111",
+    "revision": 27,
+    "relays": [
+      {
+        "id": "relay.example.net:21117",
+        "source": "fleet",
+        "node_id": "00000002-1111-4111-8111-111111111111",
+        "generation": 3,
+        "observed_at": "2026-12-16T09:00:00Z",
+        "eligible_for": [
+          "native"
+        ],
+        "admission_open": true
+      },
+      {
+        "id": "static.example.net:21117",
+        "source": "static"
+      }
+    ]
+  },
+  "command": {
+    "id": "00000005-1111-4111-8111-111111111111",
+    "action": "upgrade_check",
+    "version": "1.1.16-patch-v1.4.1",
+    "state": "pending",
+    "expires_at": "2026-12-16T09:05:00Z"
+  },
+  "report_extension": {
+    "operations": {
+      "upgrade_backend": "approved_worker",
+      "supervisor_version": "1.1.16-patch-v1.4.0",
+      "worker_version": "1.1.16-patch-v1.4.0",
+      "process_id": "00000003-1111-4111-8111-111111111111",
+      "selected_release": "installed",
+      "recovery": "NONE",
+      "receipt": {
+        "id": "00000005-1111-4111-8111-111111111111",
+        "generation": 3,
+        "action": "upgrade_check",
+        "version": "1.1.16-patch-v1.4.1",
+        "before_process_id": "00000003-1111-4111-8111-111111111111",
+        "after_process_id": "00000003-1111-4111-8111-111111111111",
+        "valid_until": 1797411660
+      }
+    },
+    "receipt": {
+      "id": "00000005-1111-4111-8111-111111111111",
+      "ok": true,
+      "reason": ""
+    }
+  },
+  "after_upgrade": {
+    "operations": {
+      "upgrade_backend": "approved_worker",
+      "supervisor_version": "1.1.16-patch-v1.4.0",
+      "worker_version": "1.1.16-patch-v1.4.1",
+      "process_id": "00000004-1111-4111-8111-111111111111",
+      "selected_release": "1.1.16-patch-v1.4.1",
+      "recovery": "NONE",
+      "receipt": {
+        "id": "00000001-1111-4111-8111-111111111111",
+        "generation": 3,
+        "action": "upgrade",
+        "version": "1.1.16-patch-v1.4.1",
+        "before_process_id": "00000003-1111-4111-8111-111111111111",
+        "after_process_id": "00000004-1111-4111-8111-111111111111"
+      }
+    }
+  }
+}

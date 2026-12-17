@@ -1,0 +1,15 @@
+{
+  "center_id": "01000000-0000-4000-8000-000000000001",
+  "expected_revision": 42,
+  "expected_config_generation": 7,
+  "controller": {
+    "ip": "192.0.2.11",
+    "transport": "native"
+  },
+  "target": {
+    "ip": "198.51.100.22",
+    "transport": "wss"
+  },
+  "browser": false,
+  "explain": true
+}

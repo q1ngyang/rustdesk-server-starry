@@ -6,7 +6,7 @@ name: ${CENTER_COMPOSE_PROJECT_NAME:-rustdesk-center}
 
 services:
   hbbs:
-    image: ${STARRY_IMAGE:-ghcr.io/q1ngyang/rustdesk-server-starry}:${STARRY_VERSION:-1.1.16-patch-v1.3.1}
+    image: ${STARRY_IMAGE:-ghcr.io/q1ngyang/rustdesk-server-starry}:${STARRY_VERSION:-1.1.16-patch-v1.4.0}
     container_name: ${CENTER_HBBS_CONTAINER_NAME:-rustdesk-starry-hbbs}
     command:
       - hbbs
@@ -15,7 +15,7 @@ services:
       RUST_LOG: ${RUSTDESK_LOG_LEVEL:-info}
     volumes:
       - type: bind
-        source: ${STARRY_PERSIST_ROOT:-./persist}/hbbs
+        source: ${CENTER_SERVER_DATA_DIR:-./data/server}
         target: /root
     network_mode: host
     restart: unless-stopped
@@ -26,7 +26,7 @@ services:
         - >-
           test -s /root/id_ed25519 &&
           test -s /root/id_ed25519.pub &&
-          nc -w 2 127.0.0.1 21116 </dev/null
+          rustdesk-utils hbbs-ready
       interval: 15s
       timeout: 5s
       retries: 12

@@ -364,6 +364,8 @@ pub(crate) enum DispatchPayload {
 
 #[derive(Clone)]
 pub(crate) struct StageDispatch {
+    pub(crate) initiator_ip: IpAddr,
+    pub(crate) target_ip: IpAddr,
     pub(crate) controller_route: SocketAddr,
     pub(crate) target_route: SocketAddr,
     pub(crate) target_id: String,
@@ -567,7 +569,6 @@ pub(crate) fn response_context(
     initiator_route: SocketAddr,
     target_route: SocketAddr,
     target_ip: IpAddr,
-    target_id: &str,
     report: Option<RelayProbeReport>,
 ) -> ResponseContext {
     let active = starry_config::active_snapshot();
@@ -604,11 +605,11 @@ pub(crate) fn response_context(
             return empty_response_context();
         };
         if allocation.config_generation != active.generation
-            || !initial_response_source_matches(
+            || !source_matches(
                 allocation,
                 normalize_socket(target_route),
                 normalize_ip(target_ip),
-                target_id,
+                EndpointRole::Target,
             )
         {
             if report.is_some() {
@@ -1701,6 +1702,18 @@ fn candidate_is_viable(
             .unwrap_or(!target_required)
 }
 
+/// Use the same missing-report penalties for clients without active probes.
+pub(crate) fn server_score(latency_ms: u64, config: &RelayQualityConfig) -> u32 {
+    let candidate = CandidateState {
+        relay: String::new(),
+        server_rtt_ms: Some(latency_ms.min(u32::MAX as u64) as u32),
+        load_basis_points: None,
+        controller_wire: Default::default(),
+        target_wire: Default::default(),
+    };
+    score_candidate(&candidate, None, None, config).score
+}
+
 fn score_candidate(
     candidate: &CandidateState,
     controller: Option<&Metric>,
@@ -1913,6 +1926,8 @@ fn record_relay_selection(state: &mut QualityState, relay: &str) {
 
 fn offer_dispatch(allocation: &Allocation) -> StageDispatch {
     StageDispatch {
+        initiator_ip: allocation.initiator_ip,
+        target_ip: allocation.target_ip,
         controller_route: allocation.initiator_route,
         target_route: allocation.target_route,
         target_id: allocation.target_id.clone(),
@@ -1924,6 +1939,8 @@ fn offer_dispatch(allocation: &Allocation) -> StageDispatch {
 
 fn finalized_decision_dispatch(allocation: &FinalizedAllocation) -> StageDispatch {
     StageDispatch {
+        initiator_ip: allocation.initiator_ip,
+        target_ip: allocation.target_ip,
         controller_route: allocation.initiator_route,
         target_route: allocation.target_route,
         target_id: allocation.target_id.clone(),
@@ -1935,6 +1952,8 @@ fn finalized_decision_dispatch(allocation: &FinalizedAllocation) -> StageDispatc
 
 fn cancel_dispatch(allocation: &Allocation, cancel: RelayQualityCancel) -> StageDispatch {
     StageDispatch {
+        initiator_ip: allocation.initiator_ip,
+        target_ip: allocation.target_ip,
         controller_route: allocation.initiator_route,
         target_route: allocation.target_route,
         target_id: allocation.target_id.clone(),
@@ -1956,25 +1975,6 @@ fn source_matches(
         }
         EndpointRole::Target => allocation.target_route == route && allocation.target_ip == ip,
     }
-}
-
-fn initial_response_source_matches(
-    allocation: &Allocation,
-    route: SocketAddr,
-    ip: IpAddr,
-    target_id: &str,
-) -> bool {
-    let route = normalize_socket(route);
-    let ip = normalize_ip(ip);
-    if allocation.target_id != target_id {
-        return false;
-    }
-    if source_matches(allocation, route, ip, EndpointRole::Target) {
-        return true;
-    }
-    !allocation.target_websocket
-        && allocation.target_ip == ip
-        && normalize_ip(route.ip()) == normalize_ip(allocation.target_route.ip())
 }
 
 fn finalized_source_matches(
@@ -2029,6 +2029,7 @@ fn cache_key(client_a: IpAddr, client_b: IpAddr, requirement: RelayRequirement) 
             RelayRequirement::NativeOnly => 0,
             RelayRequirement::WebSocketOnly => 1,
             RelayRequirement::Mixed => 2,
+            RelayRequirement::MixedControllerWs => 3,
         },
     }
 }
@@ -2515,56 +2516,6 @@ mod tests {
             store_report(&mut slot, conflict),
             StoreReportResult::Conflict
         );
-    }
-
-    #[test]
-    fn native_initial_response_allows_only_a_same_ip_port_change() {
-        let mut allocation = allocation(
-            RelayQualityStrategyConfig::Adaptive,
-            Stage::Primary,
-            vec![candidate("relay-a", 500), candidate("relay-b", 1_000)],
-        );
-        allocation.target_websocket = false;
-        let changed_port: SocketAddr = "198.51.100.20:50123".parse().unwrap();
-
-        assert!(initial_response_source_matches(
-            &allocation,
-            changed_port,
-            allocation.target_ip,
-            &allocation.target_id,
-        ));
-        assert!(!source_matches(
-            &allocation,
-            changed_port,
-            allocation.target_ip,
-            EndpointRole::Target,
-        ));
-        assert!(!initial_response_source_matches(
-            &allocation,
-            changed_port,
-            allocation.target_ip,
-            "another-target",
-        ));
-        assert!(!initial_response_source_matches(
-            &allocation,
-            "203.0.113.20:50123".parse().unwrap(),
-            "203.0.113.20".parse().unwrap(),
-            &allocation.target_id,
-        ));
-
-        allocation.target_websocket = true;
-        assert!(!initial_response_source_matches(
-            &allocation,
-            changed_port,
-            allocation.target_ip,
-            &allocation.target_id,
-        ));
-        assert!(initial_response_source_matches(
-            &allocation,
-            allocation.target_route,
-            allocation.target_ip,
-            &allocation.target_id,
-        ));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 use hbb_common::ResultType;
+use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    Arc, RwLock,
 };
 use tokio_rusqlite::{params, rusqlite, Connection};
 
@@ -9,6 +10,9 @@ use tokio_rusqlite::{params, rusqlite, Connection};
 pub struct Database {
     connections: Arc<Vec<Connection>>,
     next: Arc<AtomicUsize>,
+    denied: Arc<RwLock<HashSet<String>>>,
+    awaiting: Arc<RwLock<HashSet<String>>>,
+    pub(crate) access_change: Arc<hbb_common::tokio::sync::RwLock<()>>,
 }
 
 #[derive(Default)]
@@ -37,8 +41,12 @@ impl Database {
         let database = Database {
             connections: Arc::new(connections),
             next: Arc::new(AtomicUsize::new(0)),
+            denied: Default::default(),
+            awaiting: Default::default(),
+            access_change: Default::default(),
         };
         database.create_tables().await?;
+        database.load_access().await?;
         Ok(database)
     }
 
@@ -63,6 +71,16 @@ impl Database {
                         note varchar(300),
                         info text not null
                     ) without rowid;
+                    create table if not exists peer_readmission (
+                        guid blob primary key not null,
+                        id text not null unique,
+                        uuid blob not null
+                    ) without rowid;
+                    create table if not exists peer_access (
+                        guid blob primary key not null,
+                        id text not null unique,
+                        uuid blob not null
+                    ) without rowid;
                     create unique index if not exists index_peer_id on peer (id);
                     create index if not exists index_peer_user on peer (user);
                     create index if not exists index_peer_created_at on peer (created_at);
@@ -73,6 +91,122 @@ impl Database {
             })
             .await?;
         Ok(())
+    }
+
+    // IDs are unique for the lifetime of this registry. Reload only rows whose
+    // full registration still matches, including after an offline DB restore.
+    async fn load_access(&self) -> ResultType<()> {
+        let (denied, awaiting) = self
+            .connection()
+            .call(|db| {
+                let mut statement = db.prepare(
+                    "select a.id from peer_access a join peer p
+                 on p.guid = a.guid and p.id = a.id and p.uuid = a.uuid",
+                )?;
+                let rows = statement.query_map([], |r| r.get::<_, String>(0))?;
+                let denied = rows.collect::<Result<HashSet<_>, rusqlite::Error>>()?;
+                let mut pending = db.prepare(
+                    "select a.id from peer_readmission a join peer p
+                     on p.guid = a.guid and p.id = a.id and p.uuid = a.uuid",
+                )?;
+                let rows = pending.query_map([], |r| r.get::<_, String>(0))?;
+                Ok::<_, rusqlite::Error>((denied, rows.collect::<Result<HashSet<_>, _>>()?))
+            })
+            .await?;
+        *self.denied.write().expect("peer access cache") = denied;
+        *self.awaiting.write().expect("peer readmission cache") = awaiting;
+        Ok(())
+    }
+
+    pub(crate) fn blocked(&self, id: &str) -> bool {
+        self.denied.read().map_or(true, |ids| ids.contains(id))
+    }
+
+    pub(crate) fn awaiting(&self, id: &str) -> bool {
+        self.awaiting.read().map_or(true, |ids| ids.contains(id))
+    }
+
+    // Only successful full registrations may consume a readmission marker.
+    pub(crate) async fn registered_again(&self, id: &str, uuid: &[u8]) -> ResultType<()> {
+        if !self.awaiting(id) {
+            return Ok(());
+        }
+        let waiting = self.awaiting.clone();
+        let (id, uuid) = (id.to_owned(), uuid.to_vec());
+        self.connection()
+            .call(move |db| {
+                let mut ids = waiting.write().map_err(|_| rusqlite::Error::InvalidQuery)?;
+                if db.execute(
+                    "delete from peer_readmission where id=?1 and uuid=?2 and guid in
+                 (select guid from peer where id=?1 and uuid=?2)",
+                    params![id, uuid],
+                )? == 1
+                {
+                    ids.remove(&id);
+                }
+                Ok::<_, rusqlite::Error>(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn set_access(
+        &self,
+        id: String,
+        uuid: Vec<u8>,
+        blocked: bool,
+    ) -> ResultType<bool> {
+        let denied = self.denied.clone();
+        let waiting = self.awaiting.clone();
+        Ok(self
+            .connection()
+            .call(move |db| {
+                // Serialize writers across SQLite connections. Publish to readers
+                // inside the DB job even if the caller times out awaiting the ACK.
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let valid: bool = tx.query_row(
+                    "select exists(select 1 from peer where id=?1 and uuid=?2 and length(pk)>0
+                 and (status is null or status<>0))",
+                    params![id, uuid],
+                    |row| row.get(0),
+                )?;
+                if !valid {
+                    return Ok::<_, rusqlite::Error>(false);
+                }
+                let mut released = false;
+                if blocked {
+                    tx.execute("delete from peer_readmission where id=?1", params![id])?;
+                    tx.execute(
+                        "insert or replace into peer_access(guid,id,uuid)
+                            select guid,id,uuid from peer where id=?1 and uuid=?2",
+                        params![id, uuid],
+                    )?;
+                } else {
+                    released = tx.execute(
+                        "insert or replace into peer_readmission(guid,id,uuid)
+                         select guid,id,uuid from peer_access where id=?1 and uuid=?2",
+                        params![id, uuid],
+                    )? == 1;
+                    tx.execute(
+                        "delete from peer_access where id=?1 and uuid=?2",
+                        params![id, uuid],
+                    )?;
+                }
+                let mut ids = denied.write().map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let mut pending = waiting.write().map_err(|_| rusqlite::Error::InvalidQuery)?;
+                tx.commit()?;
+                if blocked {
+                    pending.remove(&id);
+                    ids.insert(id);
+                } else {
+                    ids.remove(&id);
+                    if released {
+                        pending.insert(id);
+                    }
+                }
+                Ok(true)
+            })
+            .await?)
     }
 
     pub async fn get_peer(&self, id: &str) -> ResultType<Option<Peer>> {

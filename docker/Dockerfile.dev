@@ -1,0 +1,12 @@
+# Build from a staging directory containing bin/ and ca-certificates.crt.
+FROM debian:13-slim
+COPY bin/ /usr/bin/
+COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+ARG REVISION
+ARG VERSION
+LABEL org.opencontainers.image.revision="${REVISION}" org.opencontainers.image.version="${VERSION}"
+ENV HOME=/root
+WORKDIR /root
+VOLUME ["/root"]
+EXPOSE 21115 21116 21116/udp 21117 21118 21119
+CMD ["hbbs","--starry-config=/root/starry/config.yaml"]

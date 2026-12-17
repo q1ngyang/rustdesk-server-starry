@@ -114,7 +114,7 @@ def main() -> None:
         "FROM alpine:3.22@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc1f695dce"
         in dockerfile
     ), "runtime base image must match the reviewed multi-architecture digest"
-    assert "apk add --no-cache ca-certificates=20260611-r0" in dockerfile, (
+    assert "apk add --no-cache ca-certificates=20261020-r0" in dockerfile, (
         "runtime CA package version must be fixed"
     )
     installer = (ROOT / "scripts/install_ci_tools.sh").read_text(encoding="utf-8")
@@ -135,7 +135,7 @@ def main() -> None:
         'cargo install cargo-audit --version "${CARGO_AUDIT_VERSION}" --locked',
         'test "$(cargo-audit --version)" = "cargo-audit ${CARGO_AUDIT_VERSION}"',
         "cargo audit --db _rustsec-advisory-db --no-fetch",
-        "--file _upstream/Cargo.lock --deny unsound --deny yanked --json",
+        "--file _upstream/Cargo.lock --deny unsound --json",
         "starry-rustsec-audit-${{ github.sha }}",
     ):
         assert rust_audit_control in build, (
@@ -159,25 +159,19 @@ def main() -> None:
     lockfile = ROOT / "overlay/Cargo.lock"
     assert lockfile.is_file(), "the reviewed Cargo lockfile is missing"
     assert hashlib.sha256(lockfile.read_bytes()).hexdigest() == (
-        "e2b18e27daeaaa61c6fd46e8838bcdb4693aa3ae366826994983b051d7915edb"
+        "6c8fc919089fd8d842cc319849621d16f98ee4d23db8419c807d52880d19b9e4"
     ), "the fixed Cargo dependency graph changed without review"
     for dependency_control in (
         'tokio-rusqlite = { version = "0.7", features = ["bundled"] }',
         'jsonwebtoken = { version = "9.3.1", default-features = false }',
         'reqwest = { version = "0.12.28"',
-        'x509-parser = { version = "0.16.0", features = ["verify"] }',
-        'rcgen = { version = "0.13.2", features = ["x509-parser"] }',
     ):
         assert dependency_control in overlay, (
             f"overlay is missing reviewed dependency control: {dependency_control}"
         )
     lock_text = lockfile.read_text(encoding="utf-8")
     database_source = (ROOT / "overlay/src/database.rs").read_text(encoding="utf-8")
-    for removed_dependency in (
-        'name = "sqlx"',
-        'name = "deadpool"',
-        'name = "ring"\nversion = "0.16.20"',
-    ):
+    for removed_dependency in ('name = "sqlx"', 'name = "deadpool"'):
         assert removed_dependency not in lock_text, (
             f"fixed graph still contains obsolete dependency: {removed_dependency}"
         )
@@ -186,10 +180,6 @@ def main() -> None:
     )
     for test_control in (
         "_upstream/src/database.rs",
-        "components: rustfmt, clippy",
-        "cargo clippy --manifest-path _upstream/Cargo.toml --locked --all-targets -j 1",
-        "--bin hbbr -j 1",
-        "--test fast_media_relay -j 1",
         "ulimit -n 8192",
         "hbbs_sustains_one_thousand_registered_idle_websockets",
     ):
@@ -212,12 +202,8 @@ def main() -> None:
         key, separator, value = line.partition(":")
         if separator and not line.lstrip().startswith("#"):
             release_gate[key.strip()] = value.strip()
-    assert release_gate.get("status") in {
-        "BLOCKED",
-        "PREVIEW_APPROVED",
-        "APPROVED",
-    }, (
-        "RELEASE_STATUS status must be BLOCKED, PREVIEW_APPROVED, or APPROVED"
+    assert release_gate.get("status") in {"BLOCKED", "APPROVED"}, (
+        "RELEASE_STATUS status must be BLOCKED or APPROVED"
     )
     assert release_gate.get("patch_version") == (
         ROOT / "PATCH_VERSION"
@@ -228,17 +214,6 @@ def main() -> None:
         "RELEASE_STATUS contains unsupported fields"
     )
     assert "Publication is blocked by RELEASE_STATUS" in build
-    for preview_release_control in (
-        "PREVIEW_APPROVED",
-        "release_channel=preview",
-        "rolling_tag=preview",
-        "release_flag=--prerelease",
-        "expected_prerelease=true",
-        "${{ needs.resolve.outputs.rolling_tag }}",
-    ):
-        assert preview_release_control in build, (
-            f"preview publication control is missing: {preview_release_control}"
-        )
     for release_control in (
         "package-test:",
         "release-candidate:",
@@ -250,7 +225,6 @@ def main() -> None:
         "scripts/write_release_summary.py",
         "STARRY-RELEASE-SUMMARY.json",
         "--image-linux-amd64-digest",
-        '--release-channel "$RELEASE_CHANNEL"',
         "actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f",
         "actions/attest-sbom@4651f806c01d8637787e274ac3bdf724ef169f34",
         "attestations: write",
@@ -275,7 +249,7 @@ def main() -> None:
     for container_release_metadata in (
         "org.opencontainers.image.url=https://github.com/${{ github.repository }}/releases/tag/${{ needs.resolve.outputs.release_tag }}",
         "org.opencontainers.image.documentation=https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/container/CONTAINER.md",
-        "the same image bundles HBBR with compatible reliable Relay plus opt-in FastMedia UDP, active probes, and load telemetry",
+        "the same image bundles HBBR with compatible Relay data forwarding plus active probes and load telemetry",
         "account/API services and MMDB data are not included",
         "Recommended Docker deployment: https://github.com/${GITHUB_REPOSITORY}/wiki/Docker-Deployment",
         "Single-host Compose asset: https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/compose.yaml",

@@ -34,7 +34,7 @@ the public RustDesk or reverse-proxy listener.
 
 The Linux archive/container and `rustdesk-server-starry-control-agent` DEB
 contain the Agent. The DEB installs but does not automatically enable its
-systemd service. No Windows Agent artifact is published in v1.3.1 because the
+systemd service. No Windows Agent artifact is published in v1.4.0 because the
 atomic transaction implementation is release-supported only on Unix filesystems.
 
 Start from [`config/control-agent.example.yaml`](https://github.com/q1ngyang/rustdesk-server-starry/blob/main/config/control-agent.example.yaml):
@@ -86,59 +86,6 @@ remains local. It shares the Starry config volume read/write while HBBS mounts
 the same volume read-only. The example Agent binds host loopback and starts in
 read-only mode.
 
-## SP1 pairing and Relay enrollment
-
-Manual YAML, mTLS, service JWKS, and local-token setup above remains fully
-supported. patch-v1.3.1 optionally bootstraps the same Agent v1 fields through
-a short-lived `SP1` code:
-
-```console
-starry-control-agent pair
-starry-control-agent adopt
-starry-control-agent rotate
-```
-
-The code is read only from stdin or a mode-0600 file. The Agent generates its
-server key and CSR locally, pins the exact HTTPS Broker SPKI, validates the
-returned CA signature and key binding, and never overwrites a different
-identity. Use `pair` for empty state, explicit `adopt` for an existing instance,
-and `rotate` for a reviewed certificate rotation. Pairing-generated YAML
-contains only fields already accepted by patch-v1.3.0 Agent v1. When Kessoku
-connects to the Agent by DNS, pass the exact allowlisted name as
-`--tls-server-name` (or `STARRY_CONTROL_AGENT_TLS_SERVER_NAME`) so the locally
-generated CSR contains the matching DNS SAN. Interrupted first pairing reuses
-its durable pending instance UUID. Rotation validates the existing generated
-path bindings and preserves the installed listen/local-control addresses,
-managed-config size limit, and write policy.
-
-All container identity and runtime state must remain under
-`STARRY_PERSIST_ROOT/control/{state,identity,generated,shared}` plus
-`STARRY_PERSIST_ROOT/{config,relay-secrets}`. Pairing and service startup reject
-overlay/tmpfs container layers, absent explicit mounts, unsafe types/modes, and
-drift. Native/DEB uses `/etc/rustdesk-server-starry` for configuration/identity
-and `/var/lib/rustdesk-server-starry` for state. See
-[Starry Pairing v1](../../reference/STARRY-PAIRING-v1.md).
-
-When Relay enrollment CA material is configured, the API adds list/get and
-write-enabled `prepare`, `complete`, health-gated `activate`, and `revoke` operations under
-`/control/v1/relay-enrollments`. Mutations require scope
-`starry.relay.enroll`; the Agent, not Kessoku/Broker, fixes the Relay endpoint,
-pool, profile, limits, and digest. The registry is bounded and exact retries
-are idempotent. No list/get response contains an SP1 secret, telemetry secret,
-private key, or CSR.
-
-Revocation records the terminal state before removing the exact current
-certificate, telemetry secret, and claim marker. Partial cleanup is retryable,
-and a same-node replacement can retire only a matching `revoked` or `expired`
-predecessor. Active, unknown, mismatched, or concurrently changed claims fail
-closed.
-
-`activate` does not trust caller-supplied health. It requires a succeeded
-`config_apply` operation with a complete HBBS activation ACK, then rereads the
-current `/relays` snapshot and binds the exact config generation and health
-snapshot ID. Native, WSS, authenticated telemetry, capacity/draining and
-FastMedia UDP checks are enforced according to the immutable enrolled profile.
-
 ## Read-only commissioning
 
 Leave `write_enabled: false` for initial deployment. The Agent authenticates
@@ -154,26 +101,18 @@ Verify in order:
    YAML and strong ETag but never dereferences secret-file references; each
    Relay entry reports the exact HBBR Starry version last observed through its
    WSS handshake, or `null` for a legacy or unprobed endpoint;
-4. `POST /peers:verify`, with scope `starry.peer.verify`, accepts only an exact
-   peer ID, UUID, activation epoch/ID, and one or more current route leases. It
-   returns `registered: true` only while that HBBS profile activation is live;
+4. `POST /peers:verify` requires `starry.peer.verify`. With only `id` and `uuid`, HBBS matches the persisted ID and complete registration bytes exactly. Standard Base64 supports the official client's 32-byte value across restarts.
+   Any activation field requires a complete `activation_epoch`, `activation_id` and `route_leases` set matching a live activation on this instance. Registration alone cannot prove a live route.
+   Each certificate URI and service has 120 verification requests per minute, separate from management and Fleet sync. Wait the number of seconds in `Retry-After` on 429. Require a successful response with the expected `instance_id` and `registered` set to true.
 5. `POST /allocations:simulate` returns a trace while repeated calls leave
    rotation/health/generation and production counters unchanged; and
 6. the listener is unreachable from public networks and HBBS `21115` remains
    loopback-only.
 
-For patch-v1.3.1, schema support has one canonical machine expression:
-`capabilities.config_schema: 5`. The `config` object separately reports
-`supported_schema_versions: [1,2,3,4,5]`, the currently active version, and
-the exact schema digest; Kessoku must not infer schema support from a Starry
-version string. Capability discovery also includes `relay_quality: 1`,
+For patch-v1.4.0, capability discovery includes `relay_quality: 1`,
 `relay_active_probe: 1`, `relay_probe_protocol: 1`,
 `relay_load_protocol: 1`, `fast_relay_authorization: 1`,
-`fast_media_relay_udp: 1`, `relay_telemetry_schema: 2`,
-`starry_pairing: 1`, `relay_enrollment: 1`, `config_downgrade_preview: 1`,
-`profile_activation_lease: 1`, and `peer_registry: 2`. Enrollment write
-capability and `relay_enrollment_health_activation: 1` appear only when the
-Agent is write-enabled and has its Relay CA.
+`profile_activation_lease: 1`, and `peer_registry: 2`.
 The `/relays` response includes `quality`, `fast_relay`, and
 `profile_activation` aggregate runtime objects. Each Relay reports explicit
 probe/load capability versions, telemetry observation time/age/stale state,
@@ -188,24 +127,9 @@ reasons; they never include a token, session UUID, or signed authorization.
 Profile activation counters identify lease/ACK/renewal/deactivation/cleanup,
 stale, rate, TTL, and bounded-capacity outcomes; they never include a peer ID,
 UUID, public key, activation ID, or route lease.
-Kessoku should gate FastCompat on the authorization capability and gate
-FastMedia separately on schema v5, telemetry schema 2, typed Relay capability,
-and fresh UDP health. It then uses the same validate/plan/apply/audit
-transaction as every other configuration change.
-
-The Agent can preview/export a v1.3.0-compatible schema-v4 document without
-side effects:
-
-```console
-starry-control-agent config downgrade --to-schema 4 --preview
-starry-control-agent config downgrade --to-schema 4 --output /safe/config-v4.yaml
-```
-
-It queries local HBBS/Relay telemetry and refuses until FastMedia policy is
-off, active authorizations/allocations/streams are zero, the latest grant has
-expired, and every supplied Agent/Relay certificate has at least ninety days
-remaining. Output never overwrites an existing path. `--runtime-state` is an
-explicit audited offline override, not the normal path.
+Kessoku should gate its FastCompat controls on the capability and the schema v4
+digest, then use the same validate/plan/apply/audit transaction as every other
+configuration change.
 
 Kessoku should separately gate Profile switching on
 `profile_activation_lease: 1`. It must retain leases by HBBS `instance.id` and
@@ -216,6 +140,108 @@ cluster-wide. See the
 Each response includes `X-Request-ID`; a valid W3C `traceparent` is retained in
 durable audit records for mutations. Do not send a raw user connection token
 or a Fast Relay signed grant to this API.
+
+## Device admission
+
+Set `peer_access_enabled: true` at the top level of the Agent YAML and restart the Agent
+only on instances that require this permission. It defaults to off and is independent of
+`config.write_enabled`, Fleet sync and identity verification. Expect `capabilities.peer_access = 1`
+only when HBBS also supports local `peer.access`. Keep mTLS, the issuer, the authorized party
+and the instance audience. Use the actual administrator as `act.sub` in a short-lived service
+JWT scoped to `starry.peer.access`. Reporting services retain only `starry.peer.verify`.
+
+Send exactly `{"id":"123456789","uuid":"AQIDBA==","blocked":true}` to
+`POST /control/v1/peers:access`, replacing the sample values with the full registration.
+Send false to undo. Confirm the instance ID, `registered=true` and the requested blocked value.
+A mismatch returns two false values and changes nothing. Retries are idempotent. Restoring
+the registry restores its policy. Disabling the API leaves the policy in force.
+
+HBBS invalidates the signalling route and denies registration, renewal, lookup and new relay
+allocation for a blocked target. Registry verification remains available for administration.
+Active leases cannot override admission. Separate anonymous dial sockets carry only the target
+ID, so outbound calls from such a source cannot reliably be denied. Never infer identity from
+a shared IP. Existing direct and relay data streams remain open. Older HBBS builds do not
+enforce this policy after rollback.
+
+### Query readiness on each instance
+
+Keep `peer_registry=2` and `peer_access=1`. Require both `peer_access_state=1` and
+`peer_access_scope=1` before using the new endpoint. Use mTLS and a separate JWT
+scope `starry.peer.read` with the existing audience and actor checks. The read,
+reporting and management rate limits are separate. The access scope does not grant reads.
+
+```http
+POST /control/v1/peers:state
+Content-Type: application/json
+
+{"instance_id":"49adbe35-d252-48ce-b0e4-63ca693ec4f7","id":"123456789","uuid":"AQIDBA=="}
+```
+
+Supply the complete registration as canonical padded standard Base64. A different instance
+returns 403. Extra and missing fields return 400. The Agent verifies the instance and passes
+only ID and registration to local `peer.state`. Reads never refresh the route. A released
+device may still be waiting to register again.
+
+```json
+{
+  "instance_id": "49adbe35-d252-48ce-b0e4-63ca693ec4f7",
+  "registered": true, "blocked": false, "ready": false,
+  "state": "awaiting_registration", "transport": "none",
+  "enforcement": {
+    "mode": "compat", "registration": "deny_when_blocked",
+    "target": "deny_when_blocked", "bound_source": "deny_when_blocked",
+    "verified_source": "unavailable", "unidentified_source": "compat",
+    "existing_sessions": "unaffected"
+  }
+}
+```
+
+| state | Meaning |
+| --- | --- |
+| unregistered | No exact match. The policy of any other identity stays private |
+| blocked | Access denied. Ordinary registry verification can still match |
+| awaiting_registration | Access restored. RegisterPeer requests a fresh RegisterPk. The marker survives retries and restarts |
+| ready | A current signalling route exists, with transport websocket or native. Authentication, pairing and first frame can still fail |
+| offline | A matching registration has no fresh route. All states except ready have transport none |
+
+Confirm the write on each instance. Poll the relevant instance for `ready=true` and back
+off on 429. Report unsupported, inconsistent or unavailable instances separately. Do not
+assume a fixed recovery delay.
+
+### Optional source proof
+
+Leave `STARRY_SOURCE_POLICY_FILE` unset on HBBS for default compatibility. A reused
+registration socket is bound to the current connection and generation only. UDP registration,
+IP, account tokens, names, claimed IDs and pairing UUIDs cannot identify an independent caller.
+
+To opt in, set the variable to a read-only JSON file on a separate instance and restart HBBS.
+Verify each device out of band and provision a unique Ed25519 verification key alongside
+its ID and full registration. Keep the private key on the device. Replace the placeholder
+below. Invalid files, empty lists, duplicate IDs or duplicate keys prevent startup.
+
+```json
+{"mode":"compat","devices":[{"id":"123456789","uuid":"AQIDBA==","public_key":"<standard Base64 of 32-byte Ed25519 public key>"}]}
+```
+
+1. With `peer_source_proof=1`, send an empty PeerSource in the RendezvousMessage oneof,
+   tag 106, over server-authenticated WSS or Secure TCP. HBBS returns a random 32-byte
+   challenge in field 1.
+2. On the same socket within 15 seconds, leave field 1 empty and send ID in field 2,
+   a 64-byte detached signature in field 3 and the exact serialized RendezvousMessage in
+   field 4. Sign ASCII `starry-source-v1`, one zero byte, the challenge and the raw message
+   concatenated in order. Sign each PunchHoleRequest or RequestRelay separately. A reused
+   registration must match. Challenges are single-use. Failed proof cannot fall back on the
+   same socket. Existing authorization and lease checks still apply.
+3. In `compat`, a pinned device has `verified_source=deny_when_blocked`. A new anonymous
+   connection remains possible. This mode cannot guarantee two-way isolation.
+4. Only explicit `strict` advertises `peer_source_strict=1` and rejects all new HBBS calls
+   and relay requests without proof. Stock 1.5.5, 1.4.9 and WebClient cannot initiate calls
+   or file transfers and may display a generic connection error. Test with a proof-capable
+   client such as a future Akari build first. Remove revoked bindings and restart. Removing
+   the variable and restarting restores compatibility without clearing database denials.
+
+HBBS cannot enforce this policy on standalone HBBR pairing, established direct or relayed
+data sessions or direct IP access. Further client and relay admission support is required.
 
 ## Enabling configuration writes
 

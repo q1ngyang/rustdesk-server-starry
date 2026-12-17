@@ -1,0 +1,31 @@
+{
+  "center_id": "01000000-0000-4000-8000-000000000001",
+  "revision": 42,
+  "config_generation": 7,
+  "geo_snapshot_id": "db-12",
+  "health_snapshot_id": "h-91",
+  "quality_snapshot_id": "q-56",
+  "mode": "applied",
+  "source": "lookup",
+  "transport": "mixed",
+  "rule_id": "local-a",
+  "direction": "forward",
+  "group_index": 0,
+  "candidates": [
+    {
+      "id": "02000000-0000-4000-8000-000000000001",
+      "generation": 1,
+      "eligible": true,
+      "rank": 1,
+      "reasons": [],
+      "quality": null
+    }
+  ],
+  "selection": {
+    "kind": "managed",
+    "id": "02000000-0000-4000-8000-000000000001",
+    "generation": 1,
+    "reason": "priority"
+  },
+  "warnings": []
+}

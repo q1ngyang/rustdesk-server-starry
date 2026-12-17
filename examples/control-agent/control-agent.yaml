@@ -1,4 +1,6 @@
 version: 1
+# Permit the service-only starry.fleet.sync scope independently of config writes.
+fleet_sync_enabled: false
 instance_id_file: /control-state/instance-id
 listen: 127.0.0.1:21120
 

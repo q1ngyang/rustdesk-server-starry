@@ -1,0 +1,87 @@
+{
+  "center_id": "01000000-0000-4000-8000-000000000001",
+  "base_revision": 41,
+  "revision": 42,
+  "sent_at": 1797206400000,
+  "lease_seconds": 90,
+  "members": [
+    {
+      "id": "02000000-0000-4000-8000-000000000001",
+      "generation": 1,
+      "address": "cn.example.test:21117",
+      "wss_url": "wss://cn.example.test/ws/relay",
+      "public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+      "weight": 10,
+      "checking": false,
+      "available": true,
+      "sessions": 2,
+      "bandwidth_bps": 100000,
+      "site": {
+        "continent": "AS",
+        "country": "CN",
+        "city_id": 1796236,
+        "asns": [
+          64512
+        ]
+      }
+    }
+  ],
+  "policy": {
+    "providers": [
+      {
+        "id": "net-a",
+        "asns": [
+          64512,
+          64513
+        ]
+      }
+    ],
+    "forbid": [],
+    "rules": [
+      {
+        "id": "local-a",
+        "name": "上海同网",
+        "direction": "forward",
+        "controller": {
+          "include": {
+            "country": [
+              "CN"
+            ],
+            "city_id": [
+              1796236
+            ],
+            "provider": [
+              "net-a"
+            ]
+          }
+        },
+        "target": {
+          "include": {
+            "city_id": [
+              1796236
+            ]
+          },
+          "exclude": {
+            "asn": [
+              64514
+            ]
+          }
+        },
+        "relations": [
+          "same_city",
+          "same_provider"
+        ],
+        "groups": [
+          {
+            "strategy": "priority",
+            "nodes": [
+              "02000000-0000-4000-8000-000000000001"
+            ]
+          }
+        ],
+        "on_empty": "auto"
+      }
+    ],
+    "default": "auto"
+  }
+}

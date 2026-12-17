@@ -25,17 +25,18 @@ Starry extends **HBBS** with:
 - RustDesk-client-compatible Secure TCP negotiation and encrypted transport on
   native HBBS TCP `21116`;
 - optional persistent WebSocket signalling on `/ws/id`, including WSS-to-WSS
-  and WSS-to-native Relay sessions;
+  and WSS-to-native Relay sessions; and
 - certificate-verified `/ws/relay` health filtering;
 - Akari-only candidate Relay active probing with dual-end RTT/jitter/loss and
   trusted HBBR load scoring, prefix-cache hysteresis, and a legacy single-Relay fallback;
-- optional short-lived FastCompat grants for Akari, issued after HBBS
-  authorizes the connection and selects a Relay;
+- default-off, short-lived Ed25519 authorization for Akari P2P fast mode's
+  FastCompat path after exact auth allow and final Relay selection; the first
+  v1 release explicitly keeps FastMedia Relay UDP disabled;
 - generation-safe Profile Activation Leases for Akari, including a matching
   Ready ACK, explicit current-lease deactivation, bounded verified rapid
   re-registration, and official-client-compatible defaults;
-- configuration updates that take effect only after all affected subsystems
-  acknowledge them, keeping the last working configuration on failure;
+- schema v4 last-known-good activation with generation, digest, and synchronous
+  subsystem acknowledgements;
 - optional strict Ed25519 connection JWT audit/enforcement for both
   `PunchHoleRequest` and direct `RequestRelay` on native TCP, Secure TCP, and
   WSS, with UDP initiation explicitly unsupported; and
@@ -48,12 +49,18 @@ The project deliberately keeps the component boundary narrow:
 | Component | Starry scope | Deployment responsibility |
 | --- | --- | --- |
 | HBBS | Modified by the overlay | Run the Starry `hbbs` binary or image command. |
-| HBBR | Relay traffic, quality probes and authenticated telemetry | Deploy HBBR from the same Starry release as HBBS. Public probes omit load details. |
-| Control Agent | Optional Linux component | Keep HBBS local control on loopback. Expose the Agent only on a private management path with mTLS and scoped service JWTs. Configuration writes are disabled by default. |
+| HBBR | Public probe plus authenticated telemetry | Keeps the upstream byte-forwarding data path, answers the additive Akari probe envelope without load details, and exposes bounded session/bandwidth telemetry only to authenticated HBBS pulls. Use the HBBR bundled in the same pinned Starry image/artifact. |
+| Control Agent | Optional Starry component; Linux only | Keep HBBS local control on loopback. Expose the Agent only on a private management path with mTLS and scoped service JWTs. Configuration writes are disabled by default. |
 | Account/API server | Not included | Account login, address books, device data, and administration require a separately selected API implementation. |
 
-Account login, HBBS signalling, the optional Control API and HBBR traffic
-use separate protocol layers.
+The official desktop client can keep WebSocket enabled across network changes.
+Enable [WebRTC signalling](https://github.com/q1ngyang/rustdesk-server-starry/wiki/Home)
+on the trusted WSS entry point to give direct connections priority while keeping
+a Relay ready. Optional [managed nodes](docs/examples/fleet-node/README.md)
+pair with Kessoku. The account API, HBBS signalling, Control Agent and
+HBBR forwarding remain separate services.
+
+Use RustDesk desktop 1.5.5 or later. For a complete single-host installation, start with the [Kessoku setup wizard](https://github.com/q1ngyang/rustdesk-api-kessoku/blob/master/examples/guided/README.md).
 
 Find Linux x86_64 binaries, amd64 DEB packages and release notes on
 [GitHub Releases](https://github.com/q1ngyang/rustdesk-server-starry/releases).

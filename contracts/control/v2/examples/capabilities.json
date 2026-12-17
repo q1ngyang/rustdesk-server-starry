@@ -1,0 +1,50 @@
+{
+  "center_id": "01000000-0000-4000-8000-000000000001",
+  "versions": [
+    1,
+    2
+  ],
+  "active_version": 1,
+  "revision": 41,
+  "sync_enabled": true,
+  "features": [
+    "direction",
+    "bidirectional",
+    "exclude",
+    "forbid",
+    "auto",
+    "path_v1",
+    "explain"
+  ],
+  "fields": [
+    "continent",
+    "country",
+    "city_id",
+    "asn",
+    "provider",
+    "org"
+  ],
+  "databases": {
+    "country": "ready",
+    "city": "ready",
+    "asn": "ready"
+  },
+  "geo_snapshot_id": "db-12",
+  "quality_sources": [
+    "server_health",
+    "cohort",
+    "client_probe"
+  ],
+  "transports": [
+    "native",
+    "wss",
+    "mixed"
+  ],
+  "browser_managed": false,
+  "limits": {
+    "members": 256,
+    "rules": 128,
+    "policy_bytes": 60000,
+    "body_bytes": 1048576
+  }
+}

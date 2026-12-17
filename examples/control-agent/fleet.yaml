@@ -1,0 +1,5 @@
+# Optional override. Also set fleet_sync_enabled in control-agent.yaml.
+services:
+  hbbs:
+    environment:
+      STARRY_FLEET_STATE_FILE: /root/fleet-v1.json

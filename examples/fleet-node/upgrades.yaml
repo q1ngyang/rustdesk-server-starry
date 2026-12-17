@@ -1,0 +1,13 @@
+services:
+  hbbr:
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    environment:
+      STARRY_FLEET_UPGRADE_BACKEND: approved_worker
+      STARRY_FLEET_RELEASES: /opt/starry/releases
+    volumes:
+      - type: bind
+        source: ./approved
+        target: /opt/starry/releases
+        read_only: true
+        bind: {create_host_path: false}

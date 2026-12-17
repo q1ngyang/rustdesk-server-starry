@@ -14,7 +14,7 @@ use hbb_common::{
     },
 };
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa,
     PKCS_ECDSA_P256_SHA256,
 };
 use sha2::{Digest, Sha256};
@@ -84,11 +84,7 @@ fn official_hbbr_bridges_websocket_and_native_streams() {
         assert_active_probe_and_public_headers(port).await;
         assert_telemetry_requires_authentication(port).await;
         let telemetry = authenticated_telemetry(port, telemetry_secret).await;
-        assert_eq!(telemetry["telemetry_schema"], 2);
-        assert_eq!(telemetry["fast_media"]["protocol"], 1);
-        assert_eq!(telemetry["fast_media"]["enabled"], false);
-        assert_eq!(telemetry["fast_media"]["healthy"], false);
-        assert_eq!(telemetry["fast_media"]["udp_port"], 0);
+        assert_eq!(telemetry["telemetry_schema"], 1);
         assert_eq!(telemetry["capacity_sessions"], 1);
         assert_eq!(telemetry["active_sessions"], 0);
         assert_eq!(telemetry["pending_pairs"], 0);
@@ -100,8 +96,11 @@ fn official_hbbr_bridges_websocket_and_native_streams() {
         assert_probe_classification_counters(port, telemetry_secret).await;
         assert_ws_probe_is_rate_limited(port).await;
         assert_admission_lifecycle(port, telemetry_secret, &draining_file).await;
-        run_pair(port, "starry-mixed-ws-first", true).await;
-        run_pair(port, "starry-mixed-native-first", false).await;
+        run_pair(port, "starry-mixed-ws-first", Some(true)).await;
+        run_pair(port, "starry-mixed-native-first", Some(false)).await;
+        for round in 0..8 {
+            run_pair(port, &format!("starry-mixed-concurrent-{round}"), None).await;
+        }
     });
 }
 
@@ -117,7 +116,7 @@ async fn assert_active_probe_and_public_headers(port: u16) {
     };
     assert!(header("x-starry-version")
         .as_deref()
-        .is_some_and(|value| value.ends_with("-patch-v1.3.1")));
+        .is_some_and(|value| value.ends_with("-patch-v1.4.0")));
     assert_eq!(
         header("x-starry-relay-probe-protocol").as_deref(),
         Some("1")
@@ -163,7 +162,7 @@ async fn assert_active_probe_and_public_headers(port: u16) {
     assert_eq!(response.protocol_version, 1);
     assert_eq!(response.nonce.as_ref(), nonce.as_slice());
     assert!(response.load.is_none());
-    assert!(response.starry_version.ends_with("-patch-v1.3.1"));
+    assert!(response.starry_version.ends_with("-patch-v1.4.0"));
     assert_eq!(response.relay_probe_protocol, 1);
     assert_eq!(response.relay_load_protocol, 1);
 }
@@ -289,7 +288,7 @@ async fn assert_admission_lifecycle(port: u16, secret: &[u8], draining_file: &Pa
     assert!(pending["probe_rate_limited"].as_u64().unwrap() >= 1);
     assert!(pending["telemetry_auth_failures"].as_u64().unwrap() >= 1);
 
-    let native_ip = local_ip_address::local_ip().expect("no local IP for native relay leg");
+    let native_ip = native_relay_ip();
     let stream = TcpStream::connect((native_ip, port)).await.unwrap();
     let peer_addr = stream.peer_addr().unwrap();
     let mut native = FramedStream::from(stream, peer_addr);
@@ -375,8 +374,23 @@ fn verify_hex_hmac(signature: &str, message: &[u8], key: &auth::Key) -> bool {
         .unwrap_or(false)
 }
 
+fn native_relay_ip() -> std::net::IpAddr {
+    // An isolated test network can have a local interface but no default route.
+    local_ip_address::local_ip()
+        .ok()
+        .filter(|ip| ip.is_ipv4() && !ip.is_loopback())
+        .or_else(|| {
+            local_ip_address::list_afinet_netifas()
+                .ok()?
+                .into_iter()
+                .map(|(_, ip)| ip)
+                .find(|ip| ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified())
+        })
+        .expect("native relay requires a non-loopback local address")
+}
+
 async fn assert_native_active_probe(port: u16) {
-    let native_ip = local_ip_address::local_ip().expect("no local IP for native Relay probe");
+    let native_ip = native_relay_ip();
     assert!(!native_ip.is_loopback());
     let stream = TcpStream::connect((native_ip, port)).await.unwrap();
     let peer_addr = stream.peer_addr().unwrap();
@@ -450,24 +464,24 @@ async fn assert_wss_active_probe(port: u16, connector: Connector) {
 }
 
 async fn start_wss_proxy(upstream_port: u16) -> (u16, Connector, JoinHandle<()>) {
-    let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-    let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+    let mut ca_params = CertificateParams::new(Vec::new());
+    ca_params.alg = &PKCS_ECDSA_P256_SHA256;
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let mut ca_name = DistinguishedName::new();
     ca_name.push(DnType::CommonName, "Starry mixed relay test CA");
     ca_params.distinguished_name = ca_name;
-    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let ca = Certificate::from_params(ca_params).unwrap();
 
-    let server_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-    let mut server_params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    let mut server_params = CertificateParams::new(vec!["localhost".to_owned()]);
+    server_params.alg = &PKCS_ECDSA_P256_SHA256;
     let mut server_name = DistinguishedName::new();
     server_name.push(DnType::CommonName, "localhost");
     server_params.distinguished_name = server_name;
-    let server = server_params.signed_by(&server_key, &ca, &ca_key).unwrap();
+    let server = Certificate::from_params(server_params).unwrap();
 
-    let ca_der = ca.der().to_vec();
-    let server_der = server.der().to_vec();
-    let private_key = server_key.serialize_der();
+    let ca_der = ca.serialize_der().unwrap();
+    let server_der = server.serialize_der_with_signer(&ca).unwrap();
+    let private_key = server.serialize_private_key_der();
     let server_config = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
@@ -507,7 +521,7 @@ async fn start_wss_proxy(upstream_port: u16) -> (u16, Connector, JoinHandle<()>)
     (port, connector, task)
 }
 
-async fn run_pair(port: u16, uuid: &str, websocket_first: bool) {
+async fn run_pair(port: u16, uuid: &str, websocket_first: Option<bool>) {
     let ws_url = format!("ws://127.0.0.1:{}/ws/relay", port + 2);
     let (mut websocket, response) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
     let expected_version = format!(
@@ -525,7 +539,7 @@ async fn run_pair(port: u16, uuid: &str, websocket_first: bool) {
     // Official HBBR reserves non-WebSocket loopback connections for its local
     // management command channel, so the native relay leg must use a
     // non-loopback local address even though the test server is on this host.
-    let native_ip = local_ip_address::local_ip().expect("no local IP for native relay leg");
+    let native_ip = native_relay_ip();
     assert!(
         !native_ip.is_loopback(),
         "native relay leg requires a non-loopback local IP"
@@ -535,7 +549,12 @@ async fn run_pair(port: u16, uuid: &str, websocket_first: bool) {
     let mut native = FramedStream::from(stream, peer_addr);
 
     let request = relay_request(uuid);
-    if websocket_first {
+    if websocket_first.is_none() {
+        let frame = Message::Binary(request.write_to_bytes().unwrap().into());
+        let (ws, tcp) = hbb_common::tokio::join!(websocket.send(frame), native.send(&request));
+        ws.unwrap();
+        tcp.unwrap();
+    } else if websocket_first == Some(true) {
         websocket
             .send(Message::Binary(request.write_to_bytes().unwrap().into()))
             .await

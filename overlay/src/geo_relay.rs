@@ -48,6 +48,45 @@ pub(crate) struct GeoRuntimeSnapshot {
     state: Arc<GeoState>,
 }
 
+impl GeoRuntimeSnapshot {
+    pub(crate) fn fields(&self) -> Vec<&'static str> {
+        let mut v = vec![];
+        if self.country_available() {
+            v.extend(["country", "continent"])
+        }
+        if self.state.readers.city.is_some() {
+            v.push("city_id")
+        }
+        if self.state.readers.asn.is_some() {
+            v.extend(["asn", "provider", "org"])
+        }
+        v
+    }
+    pub(crate) fn databases(&self) -> serde_json::Value {
+        let [country, city, asn] =
+            self.state
+                .readers
+                .status
+                .map(|v| if v.is_empty() { "missing" } else { v });
+        serde_json::json!({"country":country,"city":city,"asn":asn})
+    }
+    pub(crate) fn geo_id(&self) -> String {
+        format!("db-{}", self.state.readers.fingerprint)
+    }
+    pub(crate) fn facts(&self, ip: IpAddr) -> GeoFacts {
+        self.state.readers.lookup(ip)
+    }
+    pub(crate) fn countries(&self, a: IpAddr, b: IpAddr) -> (Option<String>, Option<String>) {
+        (
+            self.state.readers.lookup(a).country,
+            self.state.readers.lookup(b).country,
+        )
+    }
+    pub(crate) fn country_available(&self) -> bool {
+        self.state.readers.country.is_some() || self.state.readers.city.is_some()
+    }
+}
+
 impl GeoState {
     fn disabled() -> Self {
         Self {
@@ -60,7 +99,14 @@ impl GeoState {
 
     fn from_config(config: &crate::starry_config::StarryConfig) -> Result<Self, String> {
         if !config.geo.enabled {
-            return Ok(Self::disabled());
+            let mut state = Self::disabled();
+            if std::env::var_os("STARRY_FLEET_STATE_FILE").is_some() {
+                match GeoReaders::from_config(&config.mmdb) {
+                    Ok(readers) => state.readers = readers,
+                    Err(_) => log::warn!("Fleet country database unavailable, using catch-all"),
+                }
+            }
+            return Ok(state);
         }
 
         let rules = RuleSet::compile(&config.geo)?;
@@ -81,13 +127,53 @@ struct GeoReaders {
     city: Option<Reader<Vec<u8>>>,
     asn: Option<Reader<Vec<u8>>>,
     loaded: Vec<String>,
+    status: [&'static str; 3],
+    fingerprint: String,
 }
 
 impl GeoReaders {
     fn from_config(config: &MmdbConfig) -> Result<Self, String> {
-        let country = open_optional_reader("Country", &config.country.path)?;
-        let city = open_optional_reader("City", &config.city.path)?;
-        let asn = open_optional_reader("ASN", &config.asn.path)?;
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        let mut status = ["missing"; 3];
+        let mut load =
+            |i: usize, label: &str, path: &str| -> Result<Option<Reader<Vec<u8>>>, String> {
+                if !Path::new(path).is_file() {
+                    return Ok(None);
+                }
+                hash.update(label);
+                let read = std::fs::read(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| {
+                        hash.update(Sha256::digest(&bytes));
+                        let reader = Reader::from_source(bytes).map_err(|e| e.to_string())?;
+                        if std::env::var_os("STARRY_FLEET_STATE_FILE").is_some()
+                            && !reader
+                                .metadata()
+                                .database_type
+                                .to_ascii_lowercase()
+                                .contains(&label.to_ascii_lowercase())
+                        {
+                            return Err(format!("unexpected database type for {label}"));
+                        }
+                        Ok(reader)
+                    });
+                match read {
+                    Ok(reader) => {
+                        status[i] = "ready";
+                        Ok(Some(reader))
+                    }
+                    Err(_) if std::env::var_os("STARRY_FLEET_STATE_FILE").is_some() => {
+                        status[i] = "error";
+                        Ok(None)
+                    }
+                    Err(e) => Err(format!("cannot open {label} MMDB {path}: {e}")),
+                }
+            };
+        let country = load(0, "Country", &config.country.path)?;
+        let city = load(1, "City", &config.city.path)?;
+        let asn = load(2, "ASN", &config.asn.path)?;
+        let fingerprint = format!("{:x}", hash.finalize());
         let mut loaded = Vec::new();
         if country.is_some() {
             loaded.push(format!("Country={}", config.country.path));
@@ -103,10 +189,14 @@ impl GeoReaders {
             city,
             asn,
             loaded,
+            status,
+            fingerprint,
         })
     }
 
     fn lookup(&self, ip: IpAddr) -> GeoFacts {
+        // Native dual-stack sockets may expose the same peer as ::ffff:a.b.c.d.
+        let ip = ip.to_canonical();
         let mut facts = GeoFacts::default();
         if let Some(reader) = self.city.as_ref() {
             lookup_city(reader, ip, &mut facts);
@@ -296,15 +386,6 @@ fn replace_state(new_state: GeoState, message: String) -> String {
         }
         Err(err) => format!("Geo relay state lock failed: {err}"),
     }
-}
-
-fn open_optional_reader(label: &str, path: &str) -> Result<Option<Reader<Vec<u8>>>, String> {
-    if !Path::new(path).is_file() {
-        return Ok(None);
-    }
-    Reader::open_readfile(path)
-        .map(Some)
-        .map_err(|err| format!("cannot open {label} MMDB {path}: {err}"))
 }
 
 fn lookup_city(reader: &Reader<Vec<u8>>, ip: IpAddr, facts: &mut GeoFacts) {

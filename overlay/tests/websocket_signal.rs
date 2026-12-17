@@ -21,7 +21,7 @@ use hbb_common::{
     udp::FramedSocket,
 };
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa,
     PKCS_ECDSA_P256_SHA256,
 };
 use sha2::{Digest, Sha256};
@@ -47,6 +47,9 @@ use tokio_rustls::{
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::Message;
+
+#[path = "websocket_signal/fleet_and_lifetime.rs"]
+mod fleet_and_lifetime;
 
 type ClientWebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -371,195 +374,6 @@ fn hbbs_signs_one_fast_compat_grant_after_final_quality_selection() {
 }
 
 #[test]
-fn hbbs_authorizes_its_single_relay_after_ordinary_p2p_fallback_without_quality() {
-    Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            sodiumoxide::init().unwrap();
-            let hbbs_port = reserve_hbbs_ports();
-            let root = std::env::temp_dir().join(format!(
-                "starry-fast-relay-fallback-{}-{hbbs_port}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&root);
-            let hbbs_dir = root.join("hbbs");
-            fs::create_dir_all(hbbs_dir.join("auth")).unwrap();
-
-            let (probe_port, _, ca_path, _, probe_count, probe_task) = start_wss_probe(&root).await;
-            let (auth_public, auth_secret) = sign::gen_keypair();
-            fs::write(
-                hbbs_dir.join("auth/jwks.json"),
-                serde_json::to_vec_pretty(&serde_json::json!({
-                    "keys": [{
-                        "kty": "OKP",
-                        "crv": "Ed25519",
-                        "use": "sig",
-                        "alg": "EdDSA",
-                        "kid": "persistent-wss-test-key",
-                        "x": encode_config(auth_public.0, URL_SAFE_NO_PAD)
-                    }]
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-            let token = connection_token(&auth_secret);
-            let relay = "localhost:21117";
-            let config_path = hbbs_dir.join("config.yaml");
-            fs::write(&config_path, fast_relay_fallback_config(relay, probe_port)).unwrap();
-            let hbbs = Command::new(env!("CARGO_BIN_EXE_hbbs"))
-                .arg("--port")
-                .arg(hbbs_port.to_string())
-                .arg(format!("--starry-config={}", config_path.display()))
-                .env("SSL_CERT_FILE", &ca_path)
-                .env("RUST_LOG", "warn")
-                .current_dir(&hbbs_dir)
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .unwrap();
-            let _environment = TestEnvironment {
-                children: vec![hbbs],
-                tasks: vec![probe_task],
-                root,
-            };
-
-            wait_until_listening(SocketAddr::from(([127, 0, 0, 1], hbbs_port + 2))).await;
-            wait_for_wss_probe_count(&probe_count, 2).await;
-            let server_key = wait_for_server_key(&hbbs_dir).await;
-            let server_public = sign::PublicKey::from_slice(&base64::decode(&server_key).unwrap())
-                .expect("HBBS signing public key");
-            let controller_id = "fallback-controller-001";
-            let target_id = "fallback-target-000001";
-            let session_uuid = "fast-relay-fallback-session-0001";
-            let mut controller = connect_registered_websocket(hbbs_port, controller_id, 0x81).await;
-            let mut target = connect_registered_websocket(hbbs_port, target_id, 0x82).await;
-
-            // Exercise the ordinary direct-attempt path first. Neither peer opts
-            // into Relay Quality, so no allocation or decision may be created.
-            controller
-                .send(Message::Binary(
-                    punch_request(target_id, &server_key, &token)
-                        .write_to_bytes()
-                        .unwrap()
-                        .into(),
-                ))
-                .await
-                .unwrap();
-            let punch = expect_punch(receive_protocol(&mut target, 5_000).await.unwrap(), relay);
-            let mut punch_sent = RendezvousMessage::new();
-            punch_sent.set_punch_hole_sent(PunchHoleSent {
-                socket_addr: punch.socket_addr,
-                id: target_id.to_owned(),
-                relay_server: punch.relay_server,
-                nat_type: NatType::SYMMETRIC.into(),
-                ..Default::default()
-            });
-            target
-                .send(Message::Binary(punch_sent.write_to_bytes().unwrap().into()))
-                .await
-                .unwrap();
-            let p2p_response = receive_protocol(&mut controller, 5_000).await.unwrap();
-            assert!(matches!(
-                p2p_response.union,
-                Some(rendezvous_message::Union::PunchHoleResponse(_))
-            ));
-
-            let send_fallback = |authorization: &'static [u8]| {
-                let mut message = RendezvousMessage::new();
-                message.set_request_relay(RequestRelay {
-                    id: target_id.to_owned(),
-                    uuid: session_uuid.to_owned(),
-                    relay_server: "client-selected.invalid:29999".to_owned(),
-                    token: token.clone(),
-                    fast_relay_authorization: Bytes::from_static(authorization),
-                    ..Default::default()
-                });
-                message
-            };
-            controller
-                .send(Message::Binary(
-                    send_fallback(b"client-supplied-grant")
-                        .write_to_bytes()
-                        .unwrap()
-                        .into(),
-                ))
-                .await
-                .unwrap();
-            let first_request = match receive_protocol(&mut target, 5_000).await.unwrap().union {
-                Some(rendezvous_message::Union::RequestRelay(request)) => request,
-                other => panic!("expected fallback RequestRelay, got {other:?}"),
-            };
-            assert_eq!(first_request.uuid, session_uuid);
-            assert_eq!(first_request.relay_server, relay);
-            assert!(first_request.relay_quality_decision.is_none());
-            assert!(first_request.relay_quality_allocation_id.is_empty());
-            assert_ne!(
-                first_request.fast_relay_authorization.as_ref(),
-                b"client-supplied-grant"
-            );
-            let signed = first_request.fast_relay_authorization.clone();
-            let payload = sign::verify(signed.as_ref(), &server_public)
-                .expect("fallback FastCompat authorization must verify");
-            let authorization = FastRelayAuthorization::parse_from_bytes(&payload).unwrap();
-            assert_eq!(authorization.version, 1);
-            assert_eq!(authorization.session_uuid, session_uuid);
-            assert!(authorization.allow_fast_compat);
-            assert!(!authorization.allow_fast_media_v1);
-            assert_eq!(authorization.relay_server, relay);
-            assert_eq!(authorization.relay_udp_protocol, 0);
-            assert_eq!(authorization.relay_udp_port, 0);
-            assert!(authorization.relay_allocation_id.is_empty());
-            assert_eq!(authorization.relay_max_datagram, 0);
-            assert_eq!(authorization.relay_endpoint_role, 0);
-
-            let mut untrusted_response = RendezvousMessage::new();
-            untrusted_response.set_relay_response(RelayResponse {
-                socket_addr: first_request.socket_addr.clone(),
-                uuid: session_uuid.to_owned(),
-                relay_server: "target-selected.invalid:29998".to_owned(),
-                fast_relay_authorization: Bytes::from_static(b"target-supplied-grant"),
-                ..Default::default()
-            });
-            target
-                .send(Message::Binary(
-                    untrusted_response.write_to_bytes().unwrap().into(),
-                ))
-                .await
-                .unwrap();
-            let first_response = match receive_protocol(&mut controller, 5_000)
-                .await
-                .unwrap()
-                .union
-            {
-                Some(rendezvous_message::Union::RelayResponse(response)) => response,
-                other => panic!("expected fallback RelayResponse, got {other:?}"),
-            };
-            assert_eq!(first_response.relay_server, relay);
-            assert!(first_response.relay_quality_decision.is_none());
-            assert_eq!(first_response.fast_relay_authorization, signed);
-
-            controller
-                .send(Message::Binary(
-                    send_fallback(b"different-client-grant")
-                        .write_to_bytes()
-                        .unwrap()
-                        .into(),
-                ))
-                .await
-                .unwrap();
-            let retry = match receive_protocol(&mut target, 5_000).await.unwrap().union {
-                Some(rendezvous_message::Union::RequestRelay(request)) => request,
-                other => panic!("expected retry RequestRelay, got {other:?}"),
-            };
-            assert_eq!(retry.relay_server, relay);
-            assert!(retry.relay_quality_decision.is_none());
-            assert_eq!(retry.fast_relay_authorization, signed);
-        });
-}
-
-#[test]
 fn profile_activation_is_generation_safe_across_udp_tcp_and_legacy_clients() {
     Builder::new_current_thread()
         .enable_all()
@@ -801,6 +615,25 @@ impl Drop for TestEnvironment {
 
 #[test]
 fn hbbs_registers_websocket_peers_and_routes_both_transports() {
+    websocket_case(None);
+}
+
+#[test]
+fn hbbs_webrtc_default_off_relay_only() {
+    websocket_case(Some((false, false)));
+}
+
+#[test]
+fn hbbs_webrtc_server_forced_relay_only() {
+    websocket_case(Some((true, true)));
+}
+
+#[test]
+fn hbbs_webrtc_trickle_ice_and_new_relay_pair() {
+    websocket_case(Some((true, false)));
+}
+
+fn websocket_case(rtc: Option<(bool, bool)>) {
     Builder::new_current_thread()
         .enable_all()
         .build()
@@ -852,8 +685,23 @@ fn hbbs_registers_websocket_peers_and_routes_both_transports() {
 
             let relay = format!("localhost:{hbbr_port}");
             let config_path = hbbs_dir.join("config.yaml");
-            fs::write(&config_path, websocket_config(&relay, probe_port)).unwrap();
-            let hbbs = Command::new(env!("CARGO_BIN_EXE_hbbs"))
+            let mut config = websocket_config(&relay, probe_port);
+            if rtc.is_some() {
+                config = config.replace(
+                    "allowed_origins: []",
+                    "allowed_origins: [https://console.example.test]",
+                );
+            }
+            fs::write(&config_path, config).unwrap();
+            let (requested, forced) = rtc.unwrap_or_default();
+            let mut process = Command::new(env!("CARGO_BIN_EXE_hbbs"));
+            process
+                .env_remove("STARRY_WEBRTC_SIGNAL")
+                .env("ALWAYS_USE_RELAY", if forced { "Y" } else { "N" });
+            if requested {
+                process.env("STARRY_WEBRTC_SIGNAL", "true");
+            }
+            let hbbs = process
                 .arg("--port")
                 .arg(hbbs_port.to_string())
                 .arg(format!("--starry-config={}", config_path.display()))
@@ -873,6 +721,20 @@ fn hbbs_registers_websocket_peers_and_routes_both_transports() {
             wait_until_listening(SocketAddr::from(([127, 0, 0, 1], hbbs_port + 2))).await;
             wait_for_wss_probe(&probe_count).await;
             let server_key = wait_for_server_key(&hbbs_dir).await;
+
+            if rtc.is_some() {
+                exercise_webrtc(
+                    hbbs_port,
+                    hbbr_port,
+                    &relay,
+                    &server_key,
+                    &active_token,
+                    requested && !forced,
+                    &_environment.tasks[0],
+                )
+                .await;
+                return;
+            }
 
             let mut websocket_a =
                 connect_registered_websocket(hbbs_port, "wss-peer-a001", 0x11).await;
@@ -1104,30 +966,30 @@ fn ensure_websocket_load_nofile_limit() {}
 async fn start_wss_probe(
     root: &Path,
 ) -> (u16, u16, PathBuf, PathBuf, Arc<AtomicUsize>, JoinHandle<()>) {
-    let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-    let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+    let mut ca_params = CertificateParams::new(Vec::new());
+    ca_params.alg = &PKCS_ECDSA_P256_SHA256;
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let mut ca_name = DistinguishedName::new();
     ca_name.push(DnType::CommonName, "Starry integration test CA");
     ca_params.distinguished_name = ca_name;
-    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let ca = Certificate::from_params(ca_params).unwrap();
 
-    let server_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
-    let mut server_params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+    let mut server_params = CertificateParams::new(vec!["localhost".to_owned()]);
+    server_params.alg = &PKCS_ECDSA_P256_SHA256;
     let mut server_name = DistinguishedName::new();
     server_name.push(DnType::CommonName, "localhost");
     server_params.distinguished_name = server_name;
-    let server = server_params.signed_by(&server_key, &ca, &ca_key).unwrap();
+    let server = Certificate::from_params(server_params).unwrap();
 
     let ca_path = root.join("test-ca.pem");
-    fs::write(&ca_path, ca.pem()).unwrap();
+    fs::write(&ca_path, ca.serialize_pem().unwrap()).unwrap();
     let telemetry_secret_path = root.join("test-relay-telemetry.secret");
     let telemetry_secret = b"starry-test-telemetry-secret-32-bytes-minimum";
     fs::write(&telemetry_secret_path, telemetry_secret).unwrap();
     let telemetry_key =
         auth::Key::from_slice(&Sha256::digest(telemetry_secret)).expect("test HMAC key");
-    let certificate = server.der().to_vec();
-    let private_key = server_key.serialize_der();
+    let certificate = server.serialize_der_with_signer(&ca).unwrap();
+    let private_key = server.serialize_private_key_der();
     let tls = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
@@ -1486,51 +1348,6 @@ fast_mode:
     )
 }
 
-fn fast_relay_fallback_config(relay: &str, probe_port: u16) -> String {
-    format!(
-        r#"version: 5
-relay_servers:
-  - {relay}
-websocket_signal:
-  enabled: true
-  registration_timeout_ms: 3000
-  keepalive_interval_ms: 1000
-  idle_timeout_ms: 15000
-  max_frame_bytes: 65536
-  outbound_queue_capacity: 64
-  max_sessions: 100
-  max_sessions_per_effective_ip: 100
-  registration_rate_per_minute: 100
-  trusted_proxies:
-    - 127.0.0.1/32
-    - ::1/128
-  allowed_origins: []
-  relay_health:
-    interval_seconds: 5
-    timeout_ms: 2000
-    success_threshold: 1
-    failure_threshold: 1
-    endpoints:
-      - relay: {relay}
-        url: wss://localhost:{probe_port}/ws/relay
-connection_auth:
-  mode: enforce
-  issuer: https://api.example.test
-  audience: rustdesk-connect
-  token_use: access
-  required_scope: connect:initiate
-  jwks:
-    file: auth/jwks.json
-fast_mode:
-  relay:
-    fast_compat_enabled: true
-    fast_media_v1_enabled: false
-    authorization_ttl_seconds: 90
-    max_bitrate_kbps: 50000
-"#
-    )
-}
-
 fn websocket_load_config(relay: &str, probe_port: u16) -> String {
     format!(
         r#"version: 3
@@ -1851,12 +1668,28 @@ async fn connect_registered_websocket_with_identity_and_ip(
     public_key: &[u8],
     effective_ip: Option<&str>,
 ) -> ClientWebSocket {
+    connect_registered_via(port, id, uuid, public_key, effective_ip, false).await
+}
+
+async fn connect_registered_via(
+    port: u16,
+    id: &str,
+    uuid: &[u8],
+    public_key: &[u8],
+    effective_ip: Option<&str>,
+    trusted_wss: bool,
+) -> ClientWebSocket {
     assert_eq!(uuid.len(), 16);
     assert_eq!(public_key.len(), 32);
     let url = format!("ws://127.0.0.1:{}/ws/id", port + 2);
     let mut last_result = "no RegisterPkResponse".to_owned();
     for _ in 0..100 {
         let mut request = url.clone().into_client_request().unwrap();
+        if trusted_wss {
+            request
+                .headers_mut()
+                .insert("X-Forwarded-Proto", "https".parse().unwrap());
+        }
         if let Some(effective_ip) = effective_ip {
             request
                 .headers_mut()
@@ -2209,6 +2042,10 @@ fn expect_punch(message: RendezvousMessage, relay: &str) -> PunchHole {
     match message.union {
         Some(rendezvous_message::Union::PunchHole(punch)) => {
             assert_eq!(punch.relay_server, relay);
+            assert!(
+                punch.force_relay,
+                "stock clients must be told to use the selected relay"
+            );
             assert_eq!(punch.nat_type.enum_value().ok(), Some(NatType::SYMMETRIC));
             assert!(
                 punch.relay_quality_offer.is_none(),
@@ -2502,4 +2339,462 @@ async fn wait_for_wss_probe_count(probe_count: &AtomicUsize, minimum: usize) {
         sleep(Duration::from_millis(20)).await;
     }
     panic!("HBBS completed fewer than {minimum} certificate-valid /ws/relay probes");
+}
+
+#[test]
+#[ignore = "requires the isolated two-relay test network"]
+fn two_relay_observation() {
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let dir = PathBuf::from(std::env::var_os("STARRY_LAB").unwrap());
+            let key = wait_for_server_key(&dir).await;
+            let id = "starry-lab-peer";
+            let mut target = connect_registered_websocket(32116, id, 0x22).await;
+            let mut held = None;
+            let mut first = None;
+            for step in 0..8 {
+                for _ in 0..900 {
+                    if dir.join(format!("go{step}")).is_file() {
+                        break;
+                    }
+                    sleep(Duration::from_millis(100)).await;
+                }
+                assert!(dir.join(format!("go{step}")).is_file());
+                let stream = TcpStream::connect(("127.0.0.1", 32116)).await.unwrap();
+                let peer = stream.peer_addr().unwrap();
+                let mut controller = FramedStream::from(stream, peer);
+                controller.send(&punch_request(id, &key, "")).await.unwrap();
+                let msg = receive_protocol(&mut target, 5000).await.unwrap();
+                let Some(rendezvous_message::Union::PunchHole(punch)) = msg.union else {
+                    panic!("no offer")
+                };
+                assert!(punch.force_relay);
+                let addr: SocketAddr = punch.relay_server.parse().unwrap();
+                assert_eq!(addr.ip().to_string(), "192.0.2.33");
+                assert!([32117, 32217].contains(&addr.port()));
+                target
+                    .send(Message::Binary(
+                        relay_response(&punch).write_to_bytes().unwrap().into(),
+                    ))
+                    .await
+                    .unwrap();
+                let response = controller.next_timeout(5000).await.unwrap().unwrap();
+                expect_relay_response(
+                    RendezvousMessage::parse_from_bytes(&response).unwrap(),
+                    &punch.relay_server,
+                );
+                let stream = TcpStream::connect(addr).await.unwrap();
+                let mut native = FramedStream::from(stream, addr);
+                let (mut ws, _) =
+                    connect_async(format!("ws://127.0.0.1:{}/ws/relay", addr.port() + 2))
+                        .await
+                        .unwrap();
+                let mut request = RendezvousMessage::new();
+                request.set_request_relay(RequestRelay {
+                    uuid: format!("lab-{step}"),
+                    ..Default::default()
+                });
+                native.send(&request).await.unwrap();
+                if step == 0 {
+                    first = Some(addr);
+                    fs::write(dir.join("pending"), punch.relay_server.as_bytes()).unwrap();
+                    for _ in 0..200 {
+                        if dir.join("pair").is_file() {
+                            break;
+                        }
+                        sleep(Duration::from_millis(100)).await;
+                    }
+                    assert!(dir.join("pair").is_file());
+                }
+                if step == 1 {
+                    // A delayed request to the old, now draining destination
+                    // must count as rejected while the original pair survives.
+                    let old = first.unwrap();
+                    let mut delayed =
+                        FramedStream::from(TcpStream::connect(old).await.unwrap(), old);
+                    delayed.send(&request).await.unwrap();
+                }
+                ws.send(Message::Binary(request.write_to_bytes().unwrap().into()))
+                    .await
+                    .unwrap();
+                sleep(Duration::from_millis(150)).await;
+                let mut current = (native, ws);
+                for (n, w) in std::iter::once(&mut current).chain(held.iter_mut()) {
+                    let payload = Bytes::from(format!("lab-data-{step}"));
+                    n.send_bytes(payload.clone()).await.unwrap();
+                    let data = timeout(5000, w.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap()
+                        .into_data();
+                    assert_eq!(data.as_ref(), payload.as_ref());
+                    w.send(Message::Binary(data)).await.unwrap();
+                    assert_eq!(
+                        n.next_timeout(5000).await.unwrap().unwrap().as_ref(),
+                        payload.as_ref()
+                    );
+                }
+                if step == 0 {
+                    held = Some(current);
+                }
+                if step == 2 {
+                    held = None;
+                }
+                fs::write(dir.join(format!("landed{step}")), punch.relay_server).unwrap();
+            }
+        });
+}
+
+#[test]
+fn webrtc_official_155_wire_vectors() {
+    // Encoded independently from hbb_common 4aa4ed26 rendezvous.proto.
+    // Check both the union number and the (different) nested field numbers.
+    for (wire, get) in [
+        (&b"\x42\x03\x62\x01O"[..], 8u8),
+        (b"\x4a\x03\x52\x01O", 9),
+        (b"\x52\x03\x42\x01A", 10),
+        (b"\x5a\x03\x62\x01A", 11),
+        (b"\x9a\x01\x03\x62\x01A", 19),
+        (b"\xea\x01\x0c\x0a\x01I\x12\x01R\x1a\x01K\x22\x01C", 29),
+    ] {
+        let msg = RendezvousMessage::parse_from_bytes(wire).unwrap();
+        match get {
+            8 => assert_eq!(msg.punch_hole_request().webrtc_sdp_offer, "O"),
+            9 => assert_eq!(msg.punch_hole().webrtc_sdp_offer, "O"),
+            10 => assert_eq!(msg.punch_hole_sent().webrtc_sdp_answer, "A"),
+            11 => assert_eq!(msg.punch_hole_response().webrtc_sdp_answer, "A"),
+            19 => assert_eq!(msg.relay_response().webrtc_sdp_answer, "A"),
+            29 => {
+                let ice = msg.ice_candidate();
+                assert_eq!(ice.id, "I");
+                assert_eq!(ice.socket_addr.as_ref(), b"R");
+                assert_eq!(ice.session_key, "K");
+                assert_eq!(ice.candidate, "C");
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(msg.write_to_bytes().unwrap(), wire);
+    }
+}
+
+fn rtc_description(kind: &str, key: &str, policy: &str) -> String {
+    let payload = serde_json::json!({
+        "type": kind, "ice_policy": policy,
+        "sdp": format!("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=fingerprint:{key}\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n")
+    });
+    format!("webrtc://{}", base64::encode(payload.to_string()))
+}
+
+async fn rtc_socket(port: u16, trusted: bool, browser: bool) -> ClientWebSocket {
+    let mut upgrade = format!("ws://127.0.0.1:{}/ws/id", port + 2)
+        .into_client_request()
+        .unwrap();
+    if trusted {
+        upgrade
+            .headers_mut()
+            .insert("X-Forwarded-Proto", "https".parse().unwrap());
+    }
+    if browser {
+        upgrade
+            .headers_mut()
+            .insert("Origin", "https://console.example.test".parse().unwrap());
+    }
+    connect_async(upgrade).await.unwrap().0
+}
+
+fn rtc_punch(peer: &str, server_key: &str, token: &str, offer: &str) -> RendezvousMessage {
+    let mut request = punch_request(peer, server_key, token);
+    let ph = request.mut_punch_hole_request();
+    ph.force_relay = true;
+    ph.webrtc_sdp_offer = offer.to_owned();
+    request
+}
+
+fn rtc_reply(ph: &PunchHole, peer: &str, answer: &str, uuid: &str) -> RendezvousMessage {
+    let mut reply = relay_response(ph);
+    let rr = reply.mut_relay_response();
+    rr.set_id(peer.to_owned());
+    rr.version = "1.5.5".to_owned();
+    rr.uuid = uuid.to_owned();
+    rr.webrtc_sdp_answer = answer.to_owned();
+    reply
+}
+
+fn rtc_candidate(peer: &str, echo: Bytes, key: &str, candidate: &str) -> RendezvousMessage {
+    let mut message = RendezvousMessage::new();
+    let ice = message.mut_ice_candidate();
+    ice.id = peer.to_owned();
+    ice.socket_addr = echo;
+    ice.session_key = key.to_owned();
+    ice.candidate = candidate.to_owned();
+    message
+}
+
+async fn rtc_send(ws: &mut ClientWebSocket, message: &RendezvousMessage) {
+    ws.send(Message::Binary(message.write_to_bytes().unwrap().into()))
+        .await
+        .unwrap();
+}
+
+async fn rtc_receive(ws: &mut ClientWebSocket) -> RendezvousMessage {
+    receive_protocol(ws, 3000).await.unwrap()
+}
+
+async fn rtc_expect_ice(ws: &mut ClientWebSocket, key: &str, candidate: &str) {
+    let msg = rtc_receive(ws).await;
+    assert!(msg.has_ice_candidate());
+    let ice = msg.ice_candidate();
+    assert_eq!(ice.session_key, key);
+    assert_eq!(ice.candidate, candidate);
+    assert!(ice.id.is_empty() && ice.socket_addr.is_empty());
+}
+
+// T4 uses an actual HBBR pairing twice. The WebRTC handshake failure itself
+// is represented by the client's next RequestRelay, never by changing DTLS.
+async fn rtc_consume_pair(port: u16, uuid: &str) {
+    let endpoint = format!("ws://127.0.0.1:{}/ws/relay", port + 2);
+    let mut a = connect_async(endpoint.as_str()).await.unwrap().0;
+    let mut b = connect_async(endpoint.as_str()).await.unwrap().0;
+    let mut join = RendezvousMessage::new();
+    join.mut_request_relay().uuid = uuid.to_owned();
+    rtc_send(&mut a, &join).await;
+    rtc_send(&mut b, &join).await;
+    let payload = Message::Binary(Bytes::from_static(b"paired"));
+    a.send(payload.clone()).await.unwrap();
+    assert_eq!(
+        timeout(3000, b.next()).await.unwrap().unwrap().unwrap(),
+        payload
+    );
+    b.send(payload.clone()).await.unwrap();
+    assert_eq!(
+        timeout(3000, a.next()).await.unwrap().unwrap().unwrap(),
+        payload
+    );
+    let _ = a.close(None).await;
+    let _ = b.close(None).await;
+}
+
+async fn exercise_webrtc(
+    hbbs: u16,
+    hbbr: u16,
+    relay: &str,
+    server_key: &str,
+    token: &str,
+    enabled: bool,
+    relay_probe: &JoinHandle<()>,
+) {
+    const PEER: &str = "wss-rtc-peer";
+    let key = format!("sha-256 {}AB", "AB:".repeat(31));
+    let offer = rtc_description("offer", &key, "all");
+    let answer = rtc_description("answer", &key, "all");
+    let mut target = connect_registered_via(hbbs, PEER, &[0x71; 16], &[0x72; 32], None, true).await;
+    let request = rtc_punch(PEER, server_key, token, &offer);
+
+    if !enabled {
+        let mut ctrl = rtc_socket(hbbs, true, false).await;
+        rtc_send(&mut ctrl, &request).await;
+        let punch = expect_punch(rtc_receive(&mut target).await, relay);
+        assert!(punch.webrtc_sdp_offer.is_empty());
+        let mut response = rtc_socket(hbbs, true, false).await;
+        rtc_send(&mut response, &rtc_reply(&punch, PEER, &answer, "legacy")).await;
+        let msg = rtc_receive(&mut ctrl).await;
+        assert_eq!(msg.relay_response().uuid, "legacy");
+        assert!(msg.relay_response().webrtc_sdp_answer.is_empty());
+        return;
+    }
+
+    // No WebRTC session on ordinary refusal, browser Origin, incomplete
+    // ingress, no offer, legacy relay-only policy or a non-desktop request.
+    let mut denied = rtc_socket(hbbs, true, false).await;
+    rtc_send(&mut denied, &rtc_punch(PEER, server_key, "", &offer)).await;
+    assert_eq!(
+        rtc_receive(&mut denied)
+            .await
+            .punch_hole_response()
+            .other_failure,
+        "connection authorization failed"
+    );
+    assert_target_received_nothing(&mut target, "denied offer").await;
+    for (trusted, browser, body, desktop) in [
+        (false, false, offer.clone(), true),
+        (true, true, offer.clone(), true),
+        (true, false, String::new(), true),
+        (true, false, rtc_description("offer", &key, "relay"), true),
+        (true, false, "webrtc://malformed".to_owned(), true),
+        (true, false, "x".repeat(16_385), true),
+        (true, false, offer.clone(), false),
+    ] {
+        let mut ctrl = rtc_socket(hbbs, trusted, browser).await;
+        let mut message = rtc_punch(PEER, server_key, token, &body);
+        if !desktop {
+            message.mut_punch_hole_request().conn_type =
+                hbb_common::rendezvous_proto::ConnType::FILE_TRANSFER.into();
+        }
+        rtc_send(&mut ctrl, &message).await;
+        let ph = expect_punch(rtc_receive(&mut target).await, relay);
+        assert!(ph.webrtc_sdp_offer.is_empty());
+        let mut response = rtc_socket(hbbs, true, false).await;
+        rtc_send(&mut response, &rtc_reply(&ph, PEER, &answer, "no-offer")).await;
+        let msg = rtc_receive(&mut ctrl).await;
+        assert_eq!(msg.relay_response().uuid, "no-offer");
+        assert!(msg.relay_response().webrtc_sdp_answer.is_empty());
+    }
+
+    let mut untrusted_target = connect_registered_websocket(hbbs, "wss-peer-src", 0x55).await;
+    let mut tester = rtc_socket(hbbs, true, false).await;
+    rtc_send(
+        &mut tester,
+        &rtc_punch("wss-peer-src", server_key, token, &offer),
+    )
+    .await;
+    let legacy = expect_punch(rtc_receive(&mut untrusted_target).await, relay);
+    assert!(legacy.webrtc_sdp_offer.is_empty());
+    for (trusted, browser) in [(false, false), (true, true)] {
+        let mut ctrl = rtc_socket(hbbs, true, false).await;
+        rtc_send(&mut ctrl, &request).await;
+        let ph = expect_punch(rtc_receive(&mut target).await, relay);
+        assert_eq!(ph.webrtc_sdp_offer, offer);
+        let mut ice = rtc_socket(hbbs, trusted, browser).await;
+        rtc_send(
+            &mut ice,
+            &rtc_candidate("", ph.socket_addr.clone(), &key, "untrusted"),
+        )
+        .await;
+        assert_target_received_nothing(&mut ctrl, "untrusted candidate").await;
+        let mut response = rtc_socket(hbbs, trusted, browser).await;
+        rtc_send(&mut response, &rtc_reply(&ph, PEER, &answer, "skip-answer")).await;
+        let msg = rtc_receive(&mut ctrl).await;
+        assert_eq!(msg.relay_response().uuid, "skip-answer");
+        assert!(msg.relay_response().webrtc_sdp_answer.is_empty());
+    }
+
+    // Two simultaneous controllers behind the same proxy, intentionally
+    // sharing a test fingerprint. Neither candidate key nor ID alone suffices.
+    let mut first = rtc_socket(hbbs, true, false).await;
+    let mut second = rtc_socket(hbbs, true, false).await;
+    rtc_send(&mut first, &request).await;
+    let ph = expect_punch(rtc_receive(&mut target).await, relay);
+    assert_eq!(ph.webrtc_sdp_offer, offer);
+    rtc_send(&mut first, &request).await;
+    let retry = expect_punch(rtc_receive(&mut target).await, relay);
+    assert_eq!(retry.socket_addr, ph.socket_addr);
+    rtc_send(
+        &mut first,
+        &rtc_punch(
+            PEER,
+            server_key,
+            token,
+            &rtc_description("offer", &key.replace("AB", "CD"), "all"),
+        ),
+    )
+    .await;
+    assert_target_received_nothing(&mut target, "conflicting offer").await;
+
+    rtc_send(&mut second, &request).await;
+    let other = expect_punch(rtc_receive(&mut target).await, relay);
+    assert_eq!(other.webrtc_sdp_offer, offer);
+    assert_ne!(other.socket_addr, ph.socket_addr);
+    let mut reverse = rtc_socket(hbbs, true, false).await;
+    for value in ["first", "first", "next"] {
+        rtc_send(
+            &mut reverse,
+            &rtc_candidate("", ph.socket_addr.clone(), &key, value),
+        )
+        .await;
+    }
+    rtc_expect_ice(&mut first, &key, "first").await;
+    rtc_expect_ice(&mut first, &key, "next").await;
+    assert_target_received_nothing(&mut second, "cross-controller candidate").await;
+    let _ = reverse.close(None).await;
+
+    // A legacy peer can answer without SDP. An untrusted reply never
+    // upgrades an otherwise valid pair, even if it includes an answer.
+    let mut empty = rtc_socket(hbbs, true, false).await;
+    rtc_send(&mut empty, &rtc_reply(&other, PEER, "", "empty")).await;
+    let plain = rtc_receive(&mut second).await;
+    assert_eq!(plain.relay_response().uuid, "empty");
+    assert!(plain.relay_response().webrtc_sdp_answer.is_empty());
+
+    let mut mismatch = rtc_socket(hbbs, true, false).await;
+    rtc_send(
+        &mut mismatch,
+        &rtc_reply(&ph, "another-target", &answer, "wrong"),
+    )
+    .await;
+    assert_target_received_nothing(&mut first, "unrelated answer").await;
+    let mut response = rtc_socket(hbbs, true, false).await;
+    let original = "964fb1ad-dc25-40a4-8ac3-8e0c6bc00001";
+    rtc_send(&mut response, &rtc_reply(&ph, PEER, &answer, original)).await;
+    let msg = rtc_receive(&mut first).await;
+    let rr = msg.relay_response();
+    assert_eq!(rr.uuid, original);
+    assert_eq!(rr.relay_server, relay);
+    assert_eq!(rr.webrtc_sdp_answer, answer);
+    assert!(rr.id().is_empty());
+    let server = sign::PublicKey::from_slice(&base64::decode(server_key).unwrap()).unwrap();
+    let signed = sign::verify(rr.pk(), &server).unwrap();
+    let identity = hbb_common::message_proto::IdPk::parse_from_bytes(&signed).unwrap();
+    assert_eq!(identity.id, PEER);
+    assert_eq!(identity.pk.as_ref(), &[0x72; 32]);
+
+    let mut reverse = rtc_socket(hbbs, true, false).await;
+    rtc_send(
+        &mut reverse,
+        &rtc_candidate("", ph.socket_addr.clone(), &key, "reconnected"),
+    )
+    .await;
+    rtc_expect_ice(&mut first, &key, "reconnected").await;
+    for value in ["up", "up", "up-2"] {
+        rtc_send(&mut first, &rtc_candidate(PEER, Bytes::new(), &key, value)).await;
+    }
+    rtc_expect_ice(&mut target, &key, "up").await;
+    rtc_expect_ice(&mut target, &key, "up-2").await;
+    assert_target_received_nothing(&mut target, "duplicate candidate").await;
+    rtc_consume_pair(hbbr, original).await;
+    let _ = first.close(None).await;
+    let mut denied_fallback = rtc_socket(hbbs, true, false).await;
+    send_request_relay_ws(&mut denied_fallback, PEER, relay, "").await;
+    let denial = rtc_receive(&mut denied_fallback).await;
+    assert_eq!(
+        denial.relay_response().refuse_reason,
+        "connection authorization failed"
+    );
+    assert_target_received_nothing(&mut target, "unauthorized fallback").await;
+    let mut fallback = rtc_socket(hbbs, true, false).await;
+    assert_websocket_request_relay(&mut fallback, PEER, &mut target, relay, token).await;
+    rtc_consume_pair(hbbr, "persistent-wss-auth").await;
+
+    let mut new_controller = rtc_socket(hbbs, true, false).await;
+    rtc_send(&mut new_controller, &request).await;
+    let next = expect_punch(rtc_receive(&mut target).await, relay);
+    let mut replacement =
+        connect_registered_via(hbbs, PEER, &[0x71; 16], &[0x72; 32], None, true).await;
+    let mut late = rtc_socket(hbbs, true, false).await;
+    rtc_send(&mut late, &rtc_reply(&next, PEER, &answer, "retired")).await;
+    assert_target_received_nothing(&mut new_controller, "reply after target replacement").await;
+    let mut late_ice = rtc_socket(hbbs, true, false).await;
+    rtc_send(
+        &mut late_ice,
+        &rtc_candidate("", next.socket_addr.clone(), &key, "late"),
+    )
+    .await;
+    assert_target_received_nothing(&mut new_controller, "ICE after target replacement").await;
+    assert_target_received_nothing(&mut replacement, "ICE to replacement").await;
+    // The configured health timeout is 2 s, with a 5 s poll interval.
+    // Keep the registration alive, withdraw only the WSS backend.
+    relay_probe.abort();
+    sleep(Duration::from_millis(7250)).await;
+    replacement = verify_websocket_ping(replacement, b"ready".to_vec()).await;
+    let mut no_relay = rtc_socket(hbbs, true, false).await;
+    rtc_send(&mut no_relay, &request).await;
+    let offline = rtc_receive(&mut no_relay).await;
+    assert_eq!(
+        offline.punch_hole_response().other_failure,
+        "no eligible WebSocket relay"
+    );
+    assert_target_received_nothing(&mut replacement, "offer without a healthy relay").await;
 }

@@ -1,0 +1,16 @@
+{
+  "type": "https://starry.invalid/problems/geo-db-missing",
+  "title": "Missing geographic data",
+  "status": 422,
+  "code": "GEO_DB_MISSING",
+  "detail": "City data is unavailable.",
+  "request_id": "example-42",
+  "retryable": false,
+  "errors": [
+    {
+      "path": "/policy/rules/0/controller/include/city_id",
+      "code": "GEO_DB_MISSING",
+      "database": "city"
+    }
+  ]
+}

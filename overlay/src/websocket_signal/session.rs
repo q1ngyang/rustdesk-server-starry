@@ -1,6 +1,7 @@
 use hbb_common::{
     futures_util::{stream::SplitSink, SinkExt},
     tokio::{
+        self,
         net::TcpStream,
         sync::mpsc::{self, error::TrySendError},
     },
@@ -24,27 +25,45 @@ pub(crate) enum OutboundFrame {
     Close,
 }
 
+pub(crate) struct Queues {
+    control: mpsc::Receiver<OutboundFrame>,
+    candidates: mpsc::Receiver<super::webrtc::Delivery>,
+}
+
 #[derive(Clone)]
 pub(crate) struct WsWriteTransport {
+    candidates: mpsc::Sender<super::webrtc::Delivery>,
+    pub(crate) browser: bool,
+    pub(crate) trusted_wss: bool,
+    pub(crate) max_frame_bytes: usize,
     tx: mpsc::Sender<OutboundFrame>,
     closed: Arc<AtomicBool>,
     pub(crate) connection_id: u64,
 }
 
 impl WsWriteTransport {
-    pub(super) fn channel(
-        connection_id: u64,
-        capacity: usize,
-    ) -> (Self, mpsc::Receiver<OutboundFrame>) {
-        let (tx, rx) = mpsc::channel(capacity);
+    pub(super) fn channel(connection_id: u64, capacity: usize) -> (Self, Queues) {
+        let (tx, control) = mpsc::channel(capacity);
+        let (low, candidates) = mpsc::channel(capacity.min(16));
         (
             Self {
                 tx,
+                candidates: low,
+                browser: false,
+                trusted_wss: false,
+                max_frame_bytes: 65_536,
                 closed: Arc::new(AtomicBool::new(false)),
                 connection_id,
             },
-            rx,
+            Queues {
+                control,
+                candidates,
+            },
         )
+    }
+
+    pub(super) fn send_ice(&self, frame: super::webrtc::Delivery) -> bool {
+        !self.is_closed() && self.candidates.try_send(frame).is_ok()
     }
 
     pub(crate) fn send_binary(&self, bytes: Vec<u8>) -> Result<(), SendError> {
@@ -94,10 +113,25 @@ impl WsWriteTransport {
 
 pub(super) async fn writer_loop(
     mut sink: SplitSink<WebSocketStream<TcpStream>, Message>,
-    mut rx: mpsc::Receiver<OutboundFrame>,
+    mut rx: Queues,
     closed: WsWriteTransport,
 ) {
-    while let Some(frame) = rx.recv().await {
+    loop {
+        // A burst of candidates must never occupy a slot for an answer or heartbeat.
+        let frame = tokio::select! {
+            biased;
+            frame = rx.control.recv() => match frame {
+                Some(frame) => frame,
+                None => break,
+            },
+            delivery = rx.candidates.recv() => match delivery {
+                Some(delivery) => match delivery.into_bytes() {
+                    Some(bytes) => OutboundFrame::Binary(bytes),
+                    None => continue,
+                },
+                None => break,
+            },
+        };
         if closed.is_closed() && !matches!(frame, OutboundFrame::Close) {
             break;
         }
