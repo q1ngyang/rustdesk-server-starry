@@ -18,6 +18,11 @@ done
 [[ "$CARGO_TARGET_DIR" == /* && ! -e "$2" && ! -L "$2" ]] || exit 1
 cmp "$root/overlay/Cargo.lock" "$replay/Cargo.lock"
 cmp "$root/PATCH_VERSION" "$replay/PATCH_VERSION"
+# hbb_common writes src/version.rs into the disposable tree and watches
+# Cargo.toml. A shared Cargo cache may still consider build.rs fresh when
+# replaying a clean tree with the original timestamps. Re-run it explicitly.
+[[ -f "$replay/Cargo.toml" && ! -L "$replay/Cargo.toml" && ! -L "$replay/src" && ! -L "$replay/src/version.rs" ]] || exit 1
+touch -c -- "$replay/Cargo.toml"
 (cd "$replay" && cargo build --offline --locked --release --target "$target" --bins)
 mkdir -- "$output"
 mkdir -m 755 -- "$output/bin"
