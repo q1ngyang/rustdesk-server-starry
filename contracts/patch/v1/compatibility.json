@@ -1,0 +1,63 @@
+{
+  "format": 1,
+  "owner": "Starry",
+  "base": "622e78431ed954ea1cc83174cd7132748861999d",
+  "candidate": "1.1.16-patch-v1.4.1",
+  "kind": "contract_examples_not_acceptance",
+  "gates": {"functional": "pending", "A26": "pending", "A27": "pending", "A28": "pending"},
+  "C01": {
+    "offer_and_accept": {"X-Starry-Fleet-Final": "1"},
+    "negotiation": "one exact HTTPS response header on authenticated normal report, independent of Fleet Ops",
+    "method": "POST /api/fleet/v1/report",
+    "domain": "starry-fleet/v1/report\n",
+    "signed_body_excerpt": {
+      "center_id": "12e30b3a-3ea5-4de3-9089-7ddaa461dd01",
+      "node_id": "57960bcf-6af1-426f-91bd-353a29302e00",
+      "generation": 2, "counter": 82, "draining": true,
+      "final_meter": 1,
+      "sample": {"online": true, "process_id": "b878409d-8df7-4006-94c4-c86514465599", "sequence": 81, "rx_bytes": 4096, "tx_bytes": 4070, "sessions": 0, "bandwidth_bps": 0}
+    },
+    "reply_excerpt": {
+      "node_id": "57960bcf-6af1-426f-91bd-353a29302e00", "generation": 2, "state": "active",
+      "final_ack": {"process_id": "b878409d-8df7-4006-94c4-c86514465599", "sequence": 81, "rx_bytes": 4096, "tx_bytes": 4070}
+    },
+    "idempotency": ["center_id","node_id","generation","sample.process_id","sample.sequence"],
+    "cases": [
+      {"case":"lost_ack","counter":83,"sequence":81,"effect":"repeat_same_sample_new_counter_once","confirmed":false},
+      {"case":"identical_ack","effect":"remove_pending_only","confirmed":true},
+      {"case":"conflict","http":409,"confirmed":false,"retry":false},
+      {"case":"revoked","http":403,"confirmed":false,"retry":false},
+      {"case":"legacy_no_offer","effect":"normal_v1_or_v2_no_extra_body_fields","confirmed":false},
+      {"case":"timeout","confirmed":false,"retry":true},
+      {"case":"crash_before_snapshot","missing_bytes":null,"confirmed":false}
+    ]
+  },
+  "C02": {
+    "capability": {"static_meter":1},
+    "read": "GET /control/v1/relays",
+    "scope":"starry.relay.read",
+    "key":["instance_id","relay_id","process_instance_id","telemetry_sequence"],
+    "source":"static",
+    "example":{"instance_id":"12e30b3a-3ea5-4de3-9089-7ddaa461dd01","relay_id":"static-01","process_instance_id":"02bf65f7-8d46-413d-830b-9d64d62e0f83","telemetry_sequence":97,"meter":{"source":"static","sampled_at_unix_ms":1797652000000,"rx_bytes":1234,"tx_bytes":1234,"range":"process"}},
+    "cases":[{"case":"legacy","meter":null},{"case":"stale","meter":null},{"case":"managed","meter":null},{"case":"forbidden","http":403},{"case":"timeout","meter":null}]
+  },
+  "C03": {
+    "capability":{"readiness":1},
+    "control":"GET /control/v1/status",
+    "routes":"GET /control/v1/relays",
+    "local":{"source":"fleet_node","observed_at":1797652000,"reason":"READY_LOCAL","retryable":false,"center_eligible":null},
+    "registration_example":{"format":1,"origin":"https://center.invalid","center_id":"12e30b3a-3ea5-4de3-9089-7ddaa461dd01","node_id":"57960bcf-6af1-426f-91bd-353a29302e00","generation":2,"address":"relay.invalid:21117","features":["native","metrics"]},
+    "cases":[
+      {"case":"verified","source":"hbbs","eligible_for":["native","wss","mixed"]},
+      {"case":"legacy","eligible_for":null,"reason":"UNKNOWN"},
+      {"case":"expired_invitation","reason":"PAIR_REJECTED","retryable":false},
+      {"case":"wrong_center","reason":"BINDING_MISMATCH","retryable":false},
+      {"case":"permission","reason":"FEATURE_MISMATCH","retryable":false},
+      {"case":"interrupted","reason":"REPORT_TIMEOUT","retryable":true,"reuse_identity":true},
+      {"case":"no_pair","reason":"PENDING_PAIR"},{"case":"checking","reason":"PENDING_CENTER"},
+      {"case":"drain","reason":"DRAINING"},{"case":"capacity","reason":"FULL"},
+      {"case":"stop","reason":"STOPPED"},{"case":"path","reason":"PATH_FAILED"},
+      {"case":"expired","reason":"STALE"},{"case":"busy","reason":"ACTIVE_SESSIONS","retryable":true}
+    ]
+  }
+}
