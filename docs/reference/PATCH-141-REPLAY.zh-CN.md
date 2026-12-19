@@ -2,6 +2,15 @@
 
 [English](PATCH-141-REPLAY.md) · [接口、开关及回退](../releases/RELEASE-NOTES-patch-v1.4.1.zh-CN.md) · [逐项观测](../releases/patch-v1.4.1-linux-amd64.json) · [C01–C03](../../contracts/patch/v1/compatibility.json)
 
+## 向 S6 提供本地开发程序
+
+下方原始测试记录采用宿主 GNU 工具链。在较新的主机上重建会引入旧系统无法加载的 glibc 符号。交付前另用 CI 相同的 x86_64-unknown-linux-musl 目标。准备 Rust 1.97.1 的目标标准库、musl-gcc、readelf、Python 3.11+ 和离线依赖。核对生成源码后，使用开发盘上独立的生成树副本执行以下命令。输出目录须不存在。不得替换旧归档、修改发行状态或把本地摘要作为 OCI 摘要。
+
+```bash
+bash scripts/build_amd64_dev.sh "$W/new" "$W/amd64-dev"
+(cd "$W/amd64-dev" && sha256sum -c SHA256SUMS)
+```
+
 ## 固定输入
 
 解压同组归档，在包根目录执行下列检查。它们核对本地文件与观测，包括失败样本。摘要清单未签名。

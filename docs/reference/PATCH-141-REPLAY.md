@@ -2,6 +2,15 @@
 
 [简体中文](PATCH-141-REPLAY.zh-CN.md) · [Interfaces and rollback](../releases/RELEASE-NOTES-patch-v1.4.1.md) · [Individual observations](../releases/patch-v1.4.1-linux-amd64.json) · [C01–C03](../../contracts/patch/v1/compatibility.json)
 
+## Local development binaries for S6
+
+The archived run below used the host GNU compiler. Rebuilding it on a newer host can require glibc symbols missing from older systems. For handoff use the x86_64-unknown-linux-musl target also used by CI. Prepare the Rust 1.97.1 target standard library, musl-gcc, readelf, Python 3.11+ and offline dependencies. Verify the replayed source, then use its disposable copy on the development volume. The output directory must be new. Keep the old archive and release status unchanged. These hashes identify local files only.
+
+```bash
+bash scripts/build_amd64_dev.sh "$W/new" "$W/amd64-dev"
+(cd "$W/amd64-dev" && sha256sum -c SHA256SUMS)
+```
+
 ## Inputs
 
 From the unpacked group root, run the following checks. They verify local consistency including the failed call. The digest list is unsigned.

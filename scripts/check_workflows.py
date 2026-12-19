@@ -51,6 +51,7 @@ def main() -> None:
     ) == 2, "every Buildx setup must use the reviewed BuildKit manifest"
     for amd64_release_control in (
         "target: x86_64-unknown-linux-musl",
+        'python3 -B scripts/check_linux_amd64.py "docker/${ARCH}"',
         "platforms: linux/amd64",
         "name: deb-amd64",
         "test \"$(find candidate/release-assets -maxdepth 1 -name '*.deb' | wc -l)\" -eq 4",

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Work only on a disposable, previously verified overlay replay.
+set -euo pipefail
+umask 077
+if [ "$#" -ne 2 ]; then
+  echo 'usage: build_amd64_dev.sh REPLAY_DIR NEW_OUTPUT_DIR' >&2
+  exit 2
+fi
+: "${CARGO_TARGET_DIR:?}" "${DEV_TEMP_BASE:?}"
+root=$(cd "$(dirname "$0")/.." && pwd)
+replay=$(realpath "$1")
+output=$(realpath -m "$2")
+target=x86_64-unknown-linux-musl
+base=$(realpath "$DEV_TEMP_BASE")
+for directory in "$replay" "$output" "$(realpath -m "$CARGO_TARGET_DIR")"; do
+  [[ "$directory" == "$base"/* ]] || { echo 'expected development volume' >&2; exit 1; }
+done
+[[ "$CARGO_TARGET_DIR" == /* && ! -e "$2" && ! -L "$2" ]] || exit 1
+cmp "$root/overlay/Cargo.lock" "$replay/Cargo.lock"
+cmp "$root/PATCH_VERSION" "$replay/PATCH_VERSION"
+(cd "$replay" && cargo build --offline --locked --release --target "$target" --bins)
+mkdir -- "$output"
+mkdir -m 755 -- "$output/bin"
+for name in hbbs hbbr starry-control-agent rustdesk-utils; do
+  install -m 0755 "$CARGO_TARGET_DIR/$target/release/$name" "$output/bin/$name"
+done
+python3 -B "$root/scripts/check_linux_amd64.py" "$output/bin"
+(cd "$output" && sha256sum bin/* > SHA256SUMS && sha256sum -c SHA256SUMS)
+echo 'Unsigned development files only. No registry, release or signing operations.'
