@@ -116,7 +116,10 @@ async fn assert_active_probe_and_public_headers(port: u16) {
     };
     assert!(header("x-starry-version")
         .as_deref()
-        .is_some_and(|value| value.ends_with("-patch-v1.4.0")));
+        .is_some_and(|value| value.ends_with(&format!(
+            "-patch-v{}",
+            include_str!("../PATCH_VERSION").trim()
+        ))));
     assert_eq!(
         header("x-starry-relay-probe-protocol").as_deref(),
         Some("1")
@@ -162,7 +165,10 @@ async fn assert_active_probe_and_public_headers(port: u16) {
     assert_eq!(response.protocol_version, 1);
     assert_eq!(response.nonce.as_ref(), nonce.as_slice());
     assert!(response.load.is_none());
-    assert!(response.starry_version.ends_with("-patch-v1.4.0"));
+    assert!(response.starry_version.ends_with(&format!(
+        "-patch-v{}",
+        include_str!("../PATCH_VERSION").trim()
+    )));
     assert_eq!(response.relay_probe_protocol, 1);
     assert_eq!(response.relay_load_protocol, 1);
 }

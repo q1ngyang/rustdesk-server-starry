@@ -116,6 +116,8 @@ def copy_overlay(repo_root: Path, upstream: Path) -> None:
         "geo_relay.rs",
         "identity.rs",
         "local_control.rs",
+        "native_punch.rs",
+        "stages.rs",
         "offered_relays.rs",
         "peer_admission.rs",
         "profile_activation.rs",
@@ -6554,6 +6556,11 @@ def main() -> None:
     overlay_fleet.apply(upstream)
     import overlay_peer_access
     overlay_peer_access.apply(upstream)
+    import overlay_native
+    overlay_native.apply(upstream)
+    import overlay_stages
+    overlay_stages.apply(upstream)
+    overlay_stages.static_meter(upstream)
     print(f"rustdesk-server-starry overlay applied to {upstream}")
 
 

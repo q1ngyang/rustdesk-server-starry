@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 mod diagnostics;
 mod final_meter;
+mod readiness;
 pub use final_meter::flush_on_exit;
 mod management;
 mod operations;
@@ -145,15 +146,16 @@ pub fn admitting(ws: bool) -> bool {
 }
 
 pub fn received(bytes: usize) {
-    if managed() {
-        RX.fetch_add(bytes as u64, Ordering::Relaxed);
-    }
+    RX.fetch_add(bytes as u64, Ordering::Relaxed);
 }
 
 pub fn forwarded(bytes: usize) {
-    if managed() {
-        TX.fetch_add(bytes as u64, Ordering::Relaxed);
-    }
+    TX.fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
+/// Static and managed accounting are mutually exclusive, including workers.
+pub fn static_totals() -> Option<(u64, u64)> {
+    (!managed()).then(|| (RX.load(Ordering::Relaxed), TX.load(Ordering::Relaxed)))
 }
 
 pub fn challenge(bytes: &[u8], ws: bool, available: bool) -> Option<Vec<u8>> {
@@ -395,6 +397,9 @@ fn load(dir: &Path, origin: String, code: &str, repair: bool) -> ResultType<Stor
 
 #[derive(Deserialize)]
 struct Reply {
+    #[serde(skip)]
+    supports_final: bool,
+    final_ack: Option<final_meter::Ack>,
     node_id: String,
     generation: u64,
     address: String,
@@ -416,6 +421,12 @@ struct Check {
 }
 
 struct Reporter {
+    binding: Option<readiness::Binding>,
+    sampled_at: Option<i64>,
+    last_metrics: Option<Metrics>,
+    last_report_at: Option<i64>,
+    final_status: &'static str,
+    supports_final: bool,
     v2: bool,
     checked: Option<Preflight>,
     _lock: File,
@@ -485,6 +496,8 @@ pub fn start(metrics: fn() -> Metrics, port: u16) -> ResultType<()> {
         && env::var_os("STARRY_PAIR_CODE_FILE").is_none()
         && env::var_os("STARRY_FLEET_DIR").is_none()
         && env::var_os("STARRY_FLEET_ALLOW").is_none()
+        && env::var_os("STARRY_FLEET_BINDING_FILE").is_none()
+        && env::var_os("STARRY_FLEET_STATUS_DIR").is_none()
         && !dir.join("node.json").try_exists()?
     {
         return Ok(());
@@ -498,12 +511,16 @@ pub fn start(metrics: fn() -> Metrics, port: u16) -> ResultType<()> {
             .to_owned(),
         None => String::new(),
     };
+    let binding = readiness::Binding::read(&origin, &code)?;
     let mut state = load(
         &dir,
         origin,
         &code,
         env::var("STARRY_FLEET_REPAIR").as_deref() == Ok("1"),
     )?;
+    if let Some(b) = &binding {
+        b.check_id(&state.identity)?;
+    }
     state.management.on_boot();
     let (public, signing) = keys(&state)?;
     #[cfg(target_os = "linux")]
@@ -534,6 +551,12 @@ pub fn start(metrics: fn() -> Metrics, port: u16) -> ResultType<()> {
     NODE.set(node)
         .map_err(|_| anyhow!("Fleet already running"))?;
     let reporter = Reporter {
+        binding,
+        sampled_at: None,
+        last_metrics: None,
+        last_report_at: None,
+        final_status: "UNCONFIRMED",
+        supports_final: false,
         v2: false,
         checked: None,
         _lock: lock,
@@ -570,6 +593,7 @@ enum Exchange {
     Unsupported,
     Rejected,
     Retry,
+    Conflict,
 }
 
 impl Reporter {
@@ -612,6 +636,8 @@ impl Reporter {
                 }
             }
         }
+        self.last_metrics = online.then_some(m);
+        self.sampled_at = Some(unix_time());
         let mut body = json!({
             "center_id": self.state.identity.center_id,
             "node_id": self.state.identity.node_id,
@@ -663,17 +689,22 @@ impl Reporter {
         };
         let signed = [domain, &body].concat();
         let signature = sign::sign_detached(&signed, &n.signing);
-        let mut response = client
+        let request = client
             .post(format!("{}/api/fleet/{path}/report", origin))
             .header(operations::HEADER, "1")
             .header("X-Starry-Signature", base64::encode(signature.to_bytes()))
             .header("Content-Type", "application/json")
-            .body(body)
-            .send()
-            .await?;
+            .body(body);
+        let request = if final_meter::requested() {
+            request.header(final_meter::HEADER, "1")
+        } else {
+            request
+        };
+        let mut response = request.send().await?;
         match response.status().as_u16() {
             200 => {}
             403 => return Ok(Exchange::Rejected),
+            409 => return Ok(Exchange::Conflict),
             404 | 405 if v2 => return Ok(Exchange::Unsupported),
             status => {
                 log::warn!("Fleet report HTTP {status}, retry without extending lease");
@@ -690,7 +721,12 @@ impl Reporter {
         }
         let mut values = response.headers().get_all(operations::HEADER).iter();
         let agreed = values.next().is_some_and(|v| v == "1") && values.next().is_none();
-        Ok(Exchange::Reply(serde_json::from_slice(&data)?, agreed))
+        let mut reply: Reply = serde_json::from_slice(&data)?;
+        let mut flags = response.headers().get_all(final_meter::HEADER).iter();
+        reply.supports_final = final_meter::requested()
+            && flags.next().is_some_and(|v| v == "1")
+            && flags.next().is_none();
+        Ok(Exchange::Reply(reply, agreed))
     }
 
     fn accept(&mut self, n: &Node, reply: Reply, sent: u64, agreed: bool) -> ResultType<bool> {
@@ -701,6 +737,9 @@ impl Reporter {
                 && matches!(reply.state.as_str(), "checking" | "active" | "failed"),
             "invalid Fleet response identity, lease or state"
         );
+        if let Some(b) = &self.binding {
+            b.check_reply(&reply)?;
+        }
         if !reply.server_key.is_empty() {
             ensure!(key32(&reply.server_key), "invalid Fleet server key");
             ensure!(
@@ -729,6 +768,10 @@ impl Reporter {
                     );
                 }
             }
+        }
+        self.supports_final = reply.supports_final && active;
+        if !self.supports_final {
+            self.final_status = "UNCONFIRMED";
         }
         let mut immediate = first || agreed != self.v2;
         if !agreed || !active {
@@ -762,6 +805,12 @@ impl Reporter {
         } else if reply.lease_seconds > 0 {
             g.until = sent.checked_add(reply.lease_seconds * 1000);
         }
+        if self.dir.join(final_meter::SUPERVISED).try_exists()? {
+            g.until = None;
+            g.checking_or_active = false;
+            self.final_status = "PENDING";
+            immediate = true;
+        }
         self.v2 = agreed;
         Ok(immediate)
     }
@@ -777,20 +826,31 @@ impl Reporter {
     }
 
     async fn run(mut self, n: &'static Node) {
+        self.observe(None);
         let mut backoff = 2;
-        while final_meter::replay(&mut self, n).await.is_err() {
-            log::warn!("Fleet final sample pending, admission closed until acknowledged");
-            tokio::time::sleep(Duration::from_secs(backoff)).await;
-            backoff = (backoff * 2).min(30);
-        }
-        backoff = 2;
         let mut ready = false;
         loop {
+            // Never let the next process advance the accounting stream before
+            // the old process is confirmed. Final replies do not grant a lease.
+            if final_meter::replay(&mut self, n).await.is_err() {
+                n.close();
+                self.notify_worker(n);
+                self.observe(Some(if self.final_status == "REJECTED" {
+                    "FINAL_REJECTED"
+                } else {
+                    "FINAL_PENDING"
+                }));
+                log::warn!("Fleet final sample unconfirmed, admission closed");
+                tokio::time::sleep(Duration::from_secs(backoff)).await;
+                backoff = (backoff * 2).min(30);
+                continue;
+            }
             let data = match self.prepare(n) {
                 Ok(body) => body,
                 Err(_) => {
                     n.close();
                     self.notify_worker(n);
+                    self.observe(Some("STATE_UNAVAILABLE"));
                     log::error!(
                         "Fleet state unavailable, check persistent directory and pairing input"
                     );
@@ -804,9 +864,12 @@ impl Reporter {
             // rejection of that probe allows a retry of the original pairing code.
             let sent_code = self.send_code;
             self.send_code = false;
+            let mut failure = Some("REPORT_TIMEOUT");
             let delay = match reply {
                 Ok(Exchange::Reply(reply, agreed)) => match self.accept(n, reply, sent, agreed) {
                     Ok(immediate) => {
+                        self.last_report_at = Some(unix_time());
+                        failure = None;
                         backoff = 2;
                         if immediate {
                             1
@@ -816,6 +879,11 @@ impl Reporter {
                     }
                     Err(error) => {
                         n.close();
+                        failure = Some(match error.to_string().as_str() {
+                            "FEATURE_MISMATCH" => "FEATURE_MISMATCH",
+                            "BINDING_MISMATCH" => "BINDING_MISMATCH",
+                            _ => "INVALID_REPLY",
+                        });
                         log::error!("Fleet admission closed: {error}");
                         15
                     }
@@ -826,6 +894,11 @@ impl Reporter {
                     1
                 }
                 Ok(Exchange::Rejected) => {
+                    failure = Some(if self.state.paired {
+                        "REPORT_REJECTED"
+                    } else {
+                        "PAIR_REJECTED"
+                    });
                     self.checked = None;
                     n.close();
                     self.send_code = !self.state.paired && !sent_code && !self.code.is_empty();
@@ -844,6 +917,7 @@ impl Reporter {
                 }
             };
             self.notify_worker(n);
+            self.observe(failure);
             let now = admitting(false);
             if ready != now {
                 ready = now;

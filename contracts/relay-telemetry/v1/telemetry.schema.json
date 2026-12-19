@@ -31,6 +31,15 @@
   ],
   "properties": {
     "telemetry_schema": {"const": 1},
+    "static_meter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rx_bytes", "tx_bytes"],
+      "properties": {
+        "rx_bytes": {"type":"integer","minimum":0},
+        "tx_bytes": {"type":"integer","minimum":0}
+      }
+    },
     "process_instance_id": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9-]+$"},
     "sequence": {"type": "integer", "minimum": 1},
     "observed_at_unix_ms": {"type": "integer", "minimum": 0},

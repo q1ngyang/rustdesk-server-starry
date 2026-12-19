@@ -106,6 +106,7 @@ struct ProbeSuccess {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct RelayLoadTelemetry {
+    pub(crate) static_meter: Option<StaticMeter>,
     pub(crate) telemetry_schema: u32,
     pub(crate) process_instance_id: String,
     pub(crate) sequence: u64,
@@ -128,9 +129,17 @@ pub(crate) struct RelayLoadTelemetry {
     pub(crate) telemetry_auth_failures: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StaticMeter {
+    pub(crate) rx_bytes: u64,
+    pub(crate) tx_bytes: u64,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TelemetryEnvelope {
+    static_meter: Option<StaticMeter>,
     telemetry_schema: u32,
     process_instance_id: String,
     sequence: u64,
@@ -454,6 +463,7 @@ fn telemetry_request(
     let canonical = format!("starry-telemetry-request-v1\n{timestamp}\n{nonce}\n/ws/telemetry");
     let signature = hex_encode(auth::authenticate(canonical.as_bytes(), &key).as_ref());
     for (name, value) in [
+        ("x-starry-static-meter", "1".to_string()),
         ("x-starry-telemetry-timestamp", timestamp.to_string()),
         ("x-starry-telemetry-nonce", nonce.clone()),
         ("x-starry-telemetry-auth", signature),
@@ -562,6 +572,7 @@ fn relay_telemetry<T>(
         probe_protocol,
         load_protocol,
         RelayLoadTelemetry {
+            static_meter: envelope.static_meter,
             telemetry_schema: envelope.telemetry_schema,
             process_instance_id: envelope.process_instance_id,
             sequence: envelope.sequence,
@@ -714,9 +725,17 @@ fn record(
             ) {
                 if previous_instance == current.process_instance_id
                     && (endpoint
-                        .telemetry_sequence
-                        .map(|sequence| current.sequence <= sequence)
-                        .unwrap_or(false)
+                        .load
+                        .as_ref()
+                        .and_then(|v| v.static_meter)
+                        .zip(current.static_meter)
+                        .is_some_and(|(old, new)| {
+                            old.rx_bytes > new.rx_bytes || old.tx_bytes > new.tx_bytes
+                        })
+                        || endpoint
+                            .telemetry_sequence
+                            .map(|sequence| current.sequence <= sequence)
+                            .unwrap_or(false)
                         || endpoint
                             .telemetry_uptime_seconds
                             .map(|uptime| current.uptime_seconds < uptime)
@@ -1146,6 +1165,7 @@ mod tests {
             relay_probe_protocol: Some(1),
             relay_load_protocol: Some(1),
             load: Some(RelayLoadTelemetry {
+                static_meter: None,
                 telemetry_schema: 1,
                 process_instance_id: instance.to_owned(),
                 sequence,
@@ -1289,6 +1309,7 @@ mod tests {
         endpoint.relay_load_protocol = Some(1);
         endpoint.telemetry_observed_unix_millis = Some(unix_millis().saturating_sub(10_000));
         endpoint.load = Some(RelayLoadTelemetry {
+            static_meter: None,
             telemetry_schema: 1,
             process_instance_id: "stale-instance".to_owned(),
             sequence: 7,

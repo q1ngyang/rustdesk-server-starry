@@ -97,13 +97,20 @@ class Centre(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         h = self.server
         ops = getattr(h, "ops", False)
-        protocol = "v2" if ops and h.latest else "v1"
+        protocol = "v2" if ops and h.latest and self.path.endswith("/v2/report") else "v1"
         assert self.path == f"/api/fleet/{protocol}/report"
         if ops:
             assert self.headers.get("X-Starry-Fleet-Ops") == "1"
         data = self.rfile.read(int(self.headers["Content-Length"]))
         assert len(data) <= 65536
         payload = json.loads(data)
+        final = payload.get("final_meter") == 1
+        supports = self.headers.get("X-Starry-Fleet-Final")=="1" and getattr(h,"final",False)
+        if final:
+            assert supports and protocol=="v1" and payload["draining"] and not payload["sample"]["sessions"]
+        else:
+            assert "final_meter" not in payload
+            assert protocol == ("v2" if ops and h.latest else "v1")
         public = base64.b64decode(payload["public_key"], validate=True)
         verify(public, base64.b64decode(self.headers["X-Starry-Signature"], validate=True),
                f"starry-fleet/{protocol}/report\n".encode() + data)
@@ -117,6 +124,10 @@ class Centre(http.server.BaseHTTPRequestHandler):
             self.close_connection = True  # Simulate a lost initial reply.
             return
         assert "code" not in payload and h.public == public
+        if final and getattr(h, "offline", False):
+            self.close_connection = True
+            h.disconnected = True
+            return
         if h.deny:
             h.rejected_counter = h.counter
             self.send_error(403)
@@ -127,16 +138,32 @@ class Centre(http.server.BaseHTTPRequestHandler):
             h.active_generation = h.generation
         response = {"node_id": h.node, "generation": h.generation,
                     "features": h.features, "address": f"127.0.0.1:{h.port}",
-                    "wss_url": "wss://localhost/ws/relay", "server_key": h.key,
+                    "wss_url": "wss://localhost/ws/relay" if "wss" in h.features else "", "server_key": h.key,
                     "checks": checks, "state": "active" if active else "checking",
                     "lease_seconds": h.lease if active else 0}
-        if active and h.commands:
+        if "--reply-address" in sys.argv:
+            response["address"] = f"127.0.0.1:{h.port + 1}"
+        if "--reply-features" in sys.argv:
+            response["features"] = h.features + ["service"]
+        if final:
+            assert "receipt" not in payload and not payload.get("operations")
+            sample=payload["sample"]
+            key=(h.centre,h.node,h.generation,sample["process_id"],sample["sequence"])
+            if h.accepted.setdefault(key,sample)!=sample:
+                self.send_error(409)
+                return
+            response["final_ack"]={k:sample[k] for k in ("process_id","sequence","rx_bytes","tx_bytes")}
+            h.final_requests+=1
+            if getattr(h,"bad_ack",False) and h.final_requests==2:
+                response["final_ack"]["tx_bytes"]+=1
+        if active and h.commands and not final:
             if "receipt" in payload:
                 assert payload["receipt"]["id"] == h.commands[0]["id"]
                 h.record.append((h.commands.pop(0)["action"], payload))
             if h.commands:
                 response["command"] = h.commands[0]
-        h.latest = payload
+        if not final:
+            h.latest = payload
         if getattr(h, "closing", None) is not None:
             h.closing.append(payload)
             if payload.get("draining") and h.drop_final:
@@ -145,6 +172,8 @@ class Centre(http.server.BaseHTTPRequestHandler):
                 return
         encoded = json.dumps(response).encode()
         self.send_response(200)
+        if supports:
+            self.send_header("X-Starry-Fleet-Final","1")
         if ops:
             self.send_header("X-Starry-Fleet-Ops", "1")
         self.send_header("Content-Type", "application/json")
@@ -185,6 +214,8 @@ def start_server(path):
     h.generation = 1
     h.public = None
     h.latest = {}
+    h.accepted = {}
+    h.final_requests = 0
     h.commands = []
     h.record = []
     h.port = reserve()
@@ -214,7 +245,7 @@ def start_server(path):
 def exercise_management(binary, path, h, env):
     releases = path / "releases"
     releases.mkdir(mode=0o700)
-    current, wrong = "1.1.16-patch-v1.4.0", "1.1.16-patch-v1.4.1"
+    current, wrong = "1.1.16-patch-v1.4.1", "1.1.16-patch-v1.4.2"
     exe = releases / f"hbbr-{current}"
     shutil.copyfile(binary, exe)
     exe.chmod(0o500)
@@ -222,7 +253,18 @@ def exercise_management(binary, path, h, env):
     with exe.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     manifest = releases / "approved.json"
-    manifest.write_text(json.dumps({current: digest, wrong: digest}))
+    approved = {current: digest, wrong: digest}
+    h.current = current
+    if "--switch" in sys.argv:
+        assert h.ops and h.final
+        h.previous = "1.1.16-patch-v1.4.0"
+        previous = releases / f"hbbr-{h.previous}"
+        shutil.copyfile(sys.argv[sys.argv.index("--switch") + 1], previous)
+        previous.chmod(0o500)
+        with previous.open("rb") as source:
+            approved[h.previous] = hashlib.file_digest(source, "sha256").hexdigest()
+        assert approved[h.previous] != approved[current]
+    manifest.write_text(json.dumps(approved))
     manifest.chmod(0o400)
     h.features.extend(["system", "logs", "upgrade", "service"])
     h.lease = 90
@@ -236,11 +278,21 @@ def exercise_management(binary, path, h, env):
     if getattr(h, "ops", False):
         env["STARRY_FLEET_UPGRADE_BACKEND"] = "approved_worker"
         env["STARRY_FLEET_IMAGE_DIGEST"] = "sha256:" + "a" * 64
+        if hasattr(h, "previous"):
+            for version in (h.previous, current):
+                enqueue("upgrade_check", version=version)
+                enqueue("drain")
+                enqueue("upgrade", version=version)
+                enqueue("resume")
+            return
         enqueue("upgrade_check", version=current, url="disallowed")
         enqueue("upgrade_check", version=current)
         enqueue("drain")
         enqueue("upgrade", version=current)
         enqueue("resume")
+        return
+    if "--stopped-rebuild" in sys.argv:
+        enqueue("stop")
         return
     enqueue("limits", max_sessions=2, bandwidth_mbps=8, single_mbps=1)
     enqueue("logs")
@@ -258,6 +310,27 @@ def exercise_management(binary, path, h, env):
 
 def verify_operations(h):
     wait_for(lambda: not h.commands, 40)
+    if hasattr(h, "previous"):
+        assert len(h.record) == 8
+        process = h.record[0][1]["sample"]["process_id"]
+        old = []
+        for i, (action, report) in enumerate(h.record):
+            ops = report["operations"]
+            assert report["receipt"]["ok"], report["receipt"].get("reason")
+            assert ops["supervisor_version"] == h.current
+            assert ops["image_digest"] == "sha256:" + "a" * 64
+            expected = h.previous if 2 <= i < 6 else h.current
+            assert ops["worker_version"] == report["version"] == expected
+            assert report["draining"] == (i % 4 in (1, 2))
+            if action == "upgrade":
+                assert ops["receipt"]["before_process_id"] == process
+                old.append(process)
+                process = ops["receipt"]["after_process_id"]
+                assert process not in old
+            assert ops["process_id"] == report["sample"]["process_id"] == process
+        assert [key[3] for key in h.accepted] == old
+        print("PASS approved 1.4.1 -> 1.4.0 -> 1.4.1, two old process ACKs and unchanged image")
+        return
     assert len(h.record) == 5
     before = h.record[0][1]["sample"]["process_id"]
     for i, (action, report) in enumerate(h.record):
@@ -405,6 +478,14 @@ def closing_sample(binary, path, h, env):
     h.lease = 90
     env["STARRY_FLEET_UPGRADE_BACKEND"] = "external_image"
     pending = path / ".starry-fleet/closing.json"
+    supervised = "--supervised" in sys.argv
+    if supervised:
+        h.features.append("service")
+        env.update(STARRY_FLEET_ALLOW="service,drain,limits", STARRY_FLEET_FINAL_METER="1")
+        h.final = "--legacy" not in sys.argv
+        env["STARRY_FLEET_STATUS_DIR"] = str(path)
+        h.bad_ack="--bad-ack" in sys.argv
+        pending = pending.with_name("supervised-closing.json")
 
     def start():
         return subprocess.Popen([binary, "--port", str(h.port)], env=env, cwd=path,
@@ -422,8 +503,44 @@ def closing_sample(binary, path, h, env):
             for _ in range(44):
                 a.sendall(packet)
                 assert read_exact(b, len(packet)) == packet
+            if "--busy" in sys.argv:
+                first = h.latest["sample"]["process_id"]
+                for action in ["stop", "restart"]:
+                    h.commands.append(dict(id=str(uuid.uuid4()), action=action, state="pending",
+                                           expires_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()+90))))
+                wait_for(lambda: len(h.record) == 2, 40)
+                for _, report in h.record:
+                    assert report["receipt"]["reason"] == "ACTIVE_SESSIONS"
+                    assert report["sample"]["process_id"] == first
+                assert not pending.exists() and not h.accepted
+                observation = json.loads((path / "status.json").read_text())
+                assert observation["reason"] == "FULL" and observation["sample_sessions"] == 1
+                b.sendall(packet)
+                assert read_exact(a, len(packet)) == packet
+                print("PASS busy stop/restart refused, old worker and active transfer retained")
+                return
+            if supervised:
+                a.close()
+                b.close()
+                time.sleep(.5)
+            if "--crash" in sys.argv:
+                proc.kill()
+                proc.wait(timeout=7)
+                assert h.drop_final and not pending.exists()
+                print("PASS forced termination leaves unobserved bytes unknown")
+                return
             proc.terminate()
             assert proc.wait(timeout=7) == 0
+        if "--legacy" in sys.argv:
+            observed = json.loads((path / "status.json").read_text())
+            assert observed["final_meter"] == "UNCONFIRMED"
+            assert h.drop_final and not pending.exists() and not h.accepted
+            print("PASS no negotiated capability, final stays unconfirmed")
+            return
+        if "--baseline" in sys.argv:
+            assert h.drop_final and not pending.exists()
+            print("REPRODUCED no supervised final on legacy centre or binary")
+            return
         assert not h.drop_final and pending.stat().st_mode & 0o777 == 0o600
         prev, end = h.closing[-2:]
         sample = end["sample"]
@@ -433,9 +550,47 @@ def closing_sample(binary, path, h, env):
         assert sample["sequence"] > prev["sample"]["sequence"]
         assert sample["rx_bytes"] == sample["tx_bytes"] == 44 * len(packet)
         offset = len(h.closing)
+        if "--revoked" in sys.argv:
+            h.deny = True
+        if "--conflict" in sys.argv:
+            next(iter(h.accepted.values()))["rx_bytes"] += 1
+        if "--offline" in sys.argv:
+            h.offline = True
+            proc = start()
+            wait_for(lambda: getattr(h, "disconnected", False))
+            assert pending.is_file()
+            rejected(h, False, h.key)
+            proc.kill()
+            proc.wait(timeout=7)
+            assert pending.is_file()
+            h.offline = False
+            print("PASS disconnected restart, forced exit with outbox, no admission")
+        if "--stale" in sys.argv:
+            stale = json.loads(pending.read_bytes())
+            stale["sequence"] = stale["reserved"] = 1
+            pending.write_text(json.dumps(stale))
+            count = h.counter
+            proc = start()
+            time.sleep(3)
+            assert pending.exists() and h.counter == count and proc.poll() is None
+            rejected(h, False, h.key)
+            print("PASS stale outbox held without sending or accepting traffic")
+            return
         proc = start()
-        wait_for(lambda: len(h.closing) >= offset + 2)
-        retry, fresh = h.closing[offset:offset + 2]
+        if h.deny or "--conflict" in sys.argv:
+            wait_for(lambda: pending.exists() and json.loads(pending.read_text()).get("rejected"))
+            count=h.counter
+            time.sleep(3)
+            assert h.counter==count
+            rejected(h,False,h.key)
+            print("PASS rejected final frozen and no admission")
+            return
+        retries=2 if getattr(h,"bad_ack",False) else 1
+        wait_for(lambda: len(h.closing) >= offset + retries+1)
+        retry, fresh = h.closing[offset],h.closing[offset+retries]
+        if supervised:
+            assert len(h.accepted)==1 and h.final_requests==retries+1
+            print("PASS immutable final, signed attempts",h.final_requests,"credited",len(h.accepted))
         assert end["counter"] < retry["counter"] < fresh["counter"]
         assert retry["sample"] == sample and retry["draining"]
         assert retry["version"] == end["version"] and not pending.exists()
@@ -452,6 +607,9 @@ def run(binary, path, h):
     env = {"KESSOKU_URL": f"https://127.0.0.1:{h.server_port}", "STARRY_PAIR_CODE_FILE": str(path / "pair.code"),
            "STARRY_FLEET_CA_FILE": str(path / "ca.pem"), "STARRY_FLEET_ALLOW": "drain,limits",
            "STARRY_RELAY_MAX_SESSIONS": "1", "HOME": str(path), "PATH": os.environ["PATH"]}
+    if "--final" in sys.argv:
+        env.update(STARRY_FLEET_FINAL_METER="1")
+        h.final=True
     if "--closing" in sys.argv:
         closing_sample(binary, path, h, env)
         return
@@ -466,6 +624,21 @@ def run(binary, path, h):
         env.update(STARRY_FLEET_ALLOW="drain,limits,logs")
     elif management:
         exercise_management(binary, path, h, env)
+    if "--light" in sys.argv:
+        h.features=["native","metrics"]
+        env.pop("STARRY_FLEET_ALLOW")
+    if "--binding" in sys.argv:
+        binding=path/"binding.json"
+        document=dict(format=1,origin=env["KESSOKU_URL"],center_id=h.centre,node_id=h.node,generation=1,
+                      address=f"127.0.0.1:{h.port}",wss_url="wss://localhost/ws/relay" if "wss" in h.features else "",
+                      features=h.features)
+        env.update(STARRY_FLEET_BINDING_FILE=str(binding),STARRY_FLEET_STATUS_DIR=str(path))
+        for changes in [dict(center_id=str(uuid.uuid4())),dict(generation=2),dict(origin="https://other.invalid"),
+                        dict(features=h.features+["unknown"]),dict(code="prohibited")]:
+            binding.write_text(json.dumps({**document,**changes}))
+            result=subprocess.run([binary,"--port",str(h.port)],env=env,cwd=path,capture_output=True,timeout=4)
+            assert result.returncode and not h.public and not (path/".starry-fleet/node.json").exists()
+        binding.write_text(json.dumps(document))
     proc = subprocess.Popen([binary, "--port", str(h.port)], env=env, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
         wait_for(lambda: h.public)
@@ -473,8 +646,45 @@ def run(binary, path, h):
         if accounting:
             verify_accounting(h)
             return
+        if "--binding" in sys.argv:
+            status=path/"status.json"
+            if "--reply-address" in sys.argv or "--reply-features" in sys.argv:
+                expected = "BINDING_MISMATCH" if "--reply-address" in sys.argv else "FEATURE_MISMATCH"
+                wait_for(lambda: status.exists() and json.loads(status.read_text())["reason"] == expected)
+                assert json.loads(status.read_text())["bound"] is False
+                rejected(h, False, h.key)
+                print("PASS reply mismatch denied before admission", expected)
+                return
+            wait_for(lambda: status.exists() and json.loads(status.read_text()).get("bound"))
+            observed=json.loads(status.read_text())
+            assert observed["center_eligible"] is None and observed["source"]=="fleet_node"
+            assert h.code not in status.read_text() and status.stat().st_mode & 0o777==0o600
+            print("PASS binding, authority, interrupted pairing, private local observation")
         if h.ops:
             verify_operations(h)
+            if getattr(h,"final",False):
+                assert len(h.accepted) == (2 if hasattr(h, "previous") else 1)
+                print("PASS supervised upgrade final confirmed")
+            return
+        if "--stopped-rebuild" in sys.argv:
+            wait_for(lambda: len(h.record) == 1 and not h.commands)
+            assert h.record[0][1]["receipt"]["ok"]
+            wait_for(lambda: json.loads(status.read_text())["reason"] == "STOPPED")
+            key, counter = h.public, h.counter
+            proc.terminate()
+            proc.communicate(timeout=7)
+            (path / "pair.code").write_text("")
+            proc = subprocess.Popen([binary, "--port", str(h.port)], env=env, cwd=path,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            wait_for(lambda: h.counter > counter and h.latest.get("sample") == {"online": False})
+            wait_for(lambda: json.loads(status.read_text())["reason"] == "STOPPED")
+            observed = json.loads(status.read_text())
+            assert observed["stopped"] and not observed["worker_online"]
+            assert observed["sample_sessions"] is None and h.public == key
+            with socket.socket() as check:
+                check.settimeout(1)
+                assert check.connect_ex(("127.0.0.1", h.port)) != 0
+            print("PASS explicit stop preserved across supervisor rebuild, same identity and no listener")
             return
         if management:
             verify_management(h)
@@ -482,6 +692,17 @@ def run(binary, path, h):
         wait_for(lambda: h.latest.get("checks"))
         time.sleep(.2)
         challenge(h, False, 1)
+        if "--light" in sys.argv:
+            rejected(h,True,h.key)
+            req=native(relay_request(h.key,uuid.uuid4()))
+            with connect(h.port) as a,connect(h.port) as b:
+                a.sendall(req)
+                b.sendall(req)
+                packet=native(secrets.token_bytes(4096))
+                a.sendall(packet)
+                assert read_exact(b,len(packet))==packet
+            print("PASS lightweight native only 4096 bytes, no extra worker")
+            return
         challenge(h, True, 1)
         rejected(h, True, b64(secrets.token_bytes(32)))
         req = relay_request(h.key, uuid.uuid4())

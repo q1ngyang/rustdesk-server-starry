@@ -3,11 +3,13 @@
   "instance": {
     "id": "0191f6a0-0000-7000-8000-000000000001",
     "role": "hbbs",
-    "starry_version": "1.1.16-patch-v1.4.0",
+    "starry_version": "1.1.16-patch-v1.4.1",
     "upstream_version": "1.1.16"
   },
   "capabilities": {
     "relay_inventory": 1,
+    "readiness": 1,
+    "static_meter": 1,
     "allocation_simulation": 1,
     "config_transaction": 1,
     "config_rollback": 1,

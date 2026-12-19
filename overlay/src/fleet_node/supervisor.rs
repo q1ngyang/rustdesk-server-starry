@@ -364,6 +364,7 @@ impl Supervisor {
         action: &str,
         target: &str,
         checked_digest: Option<&str>,
+        finalizer: Option<&final_meter::Finalizer>,
     ) -> &'static str {
         let release = target.strip_prefix('v').unwrap_or(target);
         if action == "start" {
@@ -398,7 +399,13 @@ impl Supervisor {
         }
         node.close();
         match self.refresh(node) {
-            Ok(Some(status)) if status.metrics.sessions == 0 => (),
+            Ok(Some(status)) if status.metrics.sessions == 0 => {
+                if let Some(f) = finalizer {
+                    if f.store(&status).is_err() {
+                        return "FINAL_PERSIST_FAILED";
+                    }
+                }
+            }
             Ok(Some(_)) => return "ACTIVE_SESSIONS",
             Ok(None) if action == "stop" => (),
             _ => return "WORKER_UNAVAILABLE",

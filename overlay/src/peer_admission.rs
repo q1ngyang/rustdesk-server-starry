@@ -111,6 +111,10 @@ pub(super) async fn current(token: &websocket_signal::SessionToken) -> bool {
 }
 
 impl<'a> Channel<'a> {
+    pub(super) fn source_id(&self) -> Option<String> {
+        self.verified.clone()
+    }
+
     pub(super) fn registered(token: &'a websocket_signal::SessionToken) -> Self {
         Self {
             bound: Some(token),

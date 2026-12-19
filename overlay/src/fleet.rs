@@ -622,12 +622,24 @@ impl Pool {
                     age_seconds: obs.map(|o| o.at.elapsed().as_secs()),
                     stale,
                     latency_ms: latency,
-                    active_sessions: Some(m.sessions),
-                    bandwidth_bps: Some(m.bandwidth_bps),
+                    active_sessions: (!stale).then_some(m.sessions),
+                    bandwidth_bps: (!stale).then_some(m.bandwidth_bps),
                     admission_open: Some(native || ws),
                     error_code: status.excluded.map(str::to_owned),
                     ..Default::default()
                 },
+                meter: None,
+                readiness: json!({"source":"hbbs","reason":
+                    if status.excluded==Some("fleet_checking") {"PENDING_CENTER"}
+                    else if stale || status.excluded==Some("fleet_lease_expired") {"STALE"}
+                    else if status.excluded.is_some() {"UNAVAILABLE"}
+                    else if !(native && (ws || m.wss_url.is_empty())) {"PATH_FAILED"}
+                    else {"READY_LOCAL"},
+                    "retryable": !native || (!m.wss_url.is_empty() && !ws),
+                    "sampled_at_unix_ms":obs.map(|o|o.wall),
+                    "native_reason":status.reason(RelayRequirement::NativeOnly),
+                    "wss_reason":status.reason(RelayRequirement::WebSocketOnly),
+                    "mixed_reason":status.reason(RelayRequirement::Mixed)}),
                 eligible_for,
                 referenced_by_rules: refs,
             });

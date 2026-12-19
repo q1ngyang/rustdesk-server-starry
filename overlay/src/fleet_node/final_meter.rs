@@ -1,6 +1,21 @@
-//! One outstanding cumulative sample for an external-image relay. This
+//! A single durable closing sample for the previous process. This
 //! outbox never carries a pairing code, private key, lease or operation.
 use super::*;
+
+pub(super) const HEADER: &str = "X-Starry-Fleet-Final";
+pub(super) const SUPERVISED: &str = "supervised-closing.json";
+pub(super) fn requested() -> bool {
+    supervising() && env::var("STARRY_FLEET_FINAL_METER").as_deref() == Ok("1")
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Ack {
+    process_id: String,
+    sequence: u64,
+    rx_bytes: u64,
+    tx_bytes: u64,
+}
 
 const NAME: &str = "closing.json";
 static EXIT: OnceCell<Exit> = OnceCell::new();
@@ -16,6 +31,10 @@ struct Exit {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Closing {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    supervised: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rejected: bool,
     identity: Identity,
     public: String,
     process: String,
@@ -27,7 +46,7 @@ struct Closing {
 }
 
 pub(super) fn install(r: &Reporter) -> ResultType<()> {
-    if backend() == "external_image" && !supervising() {
+    if requested() || (backend() == "external_image" && !supervising()) {
         EXIT.set(Exit {
             _lock: r._lock.try_clone()?,
             dir: r.dir.clone(),
@@ -41,6 +60,25 @@ pub(super) fn install(r: &Reporter) -> ResultType<()> {
 }
 
 impl Closing {
+    fn name(&self) -> &'static str {
+        if self.supervised {
+            SUPERVISED
+        } else {
+            NAME
+        }
+    }
+
+    fn acknowledged(&self, reply: &Reply) -> bool {
+        !self.supervised
+            || (reply.supports_final
+                && reply.final_ack.as_ref().is_some_and(|a| {
+                    a.process_id == self.process
+                        && a.sequence == self.sequence
+                        && a.rx_bytes == self.rx
+                        && a.tx_bytes == self.tx
+                }))
+    }
+
     fn matches(&self, state: &Stored, public: &str) -> bool {
         state.paired && self.identity == state.identity && self.public == public
             && self.sequence > 0 && self.sequence <= self.reserved
@@ -56,19 +94,27 @@ impl Closing {
         client: &reqwest::Client,
         n: &Node,
     ) -> ResultType<()> {
+        ensure!(
+            !self.rejected && (!self.supervised || requested()),
+            "final sample held"
+        );
         ensure!(state.counter < i64::MAX as u64, "Fleet counter exhausted");
         self.reserved = state.counter + 1;
-        write_private(dir, NAME, self)?;
+        write_private(dir, self.name(), self)?;
         state.counter = self.reserved;
         persist(dir, state)?;
-        let body = serde_json::to_vec(&json!({
+        let mut report = json!({
             "center_id": self.identity.center_id, "node_id": self.identity.node_id,
             "generation": self.identity.generation, "public_key": self.public,
             "counter": self.reserved, "version": self.version, "timestamp": unix_time(),
             "draining": true,
             "sample": {"online": true, "process_id": self.process, "sequence": self.sequence,
                 "rx_bytes": self.rx, "tx_bytes": self.tx, "bandwidth_bps": 0, "sessions": 0}
-        }))?;
+        });
+        if self.supervised {
+            report["final_meter"] = json!(1);
+        }
+        let body = serde_json::to_vec(&report)?;
         ensure!(body.len() <= BODY_LIMIT, "Fleet final sample too large");
         // Deliberately never call accept(): no gate, operations, permission
         // or persistent drain changes can come from this response.
@@ -79,13 +125,23 @@ impl Closing {
                     && reply.state == "active"
                     && key32(&reply.server_key)
                     && state.server_key == reply.server_key
-                    && reply.lease_seconds <= LEASE_MAX =>
+                    && reply.lease_seconds <= LEASE_MAX
+                    && self.acknowledged(&reply) =>
             {
-                fs::remove_file(dir.join(NAME))?;
+                fs::remove_file(dir.join(self.name()))?;
                 #[cfg(unix)]
                 File::open(dir)?.sync_all()?;
-                log::info!("Fleet final sample acknowledged");
+                if self.supervised {
+                    log::info!("Fleet final sample acknowledged");
+                } else {
+                    log::info!("Fleet final report accepted, exact final ACK unsupported");
+                }
                 Ok(())
+            }
+            Exchange::Rejected | Exchange::Conflict if self.supervised => {
+                self.rejected = true;
+                write_private(dir, self.name(), self)?;
+                Err(anyhow!("final sample rejected"))
             }
             _ => Err(anyhow!("Fleet final sample unconfirmed")),
         }
@@ -93,25 +149,125 @@ impl Closing {
 }
 
 pub(super) async fn replay(r: &mut Reporter, n: &Node) -> ResultType<()> {
-    let path = r.dir.join(NAME);
-    if !path.try_exists()? {
-        return Ok(());
+    for name in [SUPERVISED, NAME] {
+        let path = r.dir.join(name);
+        if !path.try_exists()? {
+            continue;
+        }
+        ensure!(path.symlink_metadata()?.is_file(), "invalid Fleet outbox");
+        let mut last: Closing = serde_json::from_slice(&read_small(&path, 4096)?)?;
+        ensure!(last.name() == name, "invalid outbox type");
+        if last.identity.center_id == n.id.center_id
+            && last.identity.node_id == n.id.node_id
+            && last.identity.generation < n.id.generation
+        {
+            // Explicit re-pair may supersede revoked work. Preserve it for audit.
+            fs::rename(
+                &path,
+                r.dir
+                    .join(format!("retired-{}-{}", last.identity.generation, name)),
+            )?;
+            continue;
+        }
+        ensure!(
+            last.matches(&r.state, &r.public_key),
+            "stale or foreign Fleet outbox"
+        );
+        if last.supervised {
+            r.final_status = if last.rejected { "REJECTED" } else { "PENDING" };
+        }
+        last.send(&r.dir, &mut r.state, &r.client, n).await?;
+        if last.supervised {
+            r.final_status = "CONFIRMED";
+        }
     }
-    ensure!(path.symlink_metadata()?.is_file(), "invalid Fleet outbox");
-    let mut last: Closing = serde_json::from_slice(&read_small(&path, 4096)?)?;
-    if !last.matches(&r.state, &r.public_key) {
-        log::warn!("Discarding superseded Fleet final sample");
-        fs::remove_file(path)?;
-        return Ok(());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct Finalizer {
+    dir: PathBuf,
+    public: String,
+    counter: u64,
+    id: Identity,
+}
+
+#[cfg(target_os = "linux")]
+impl Finalizer {
+    pub(super) fn new(r: &Reporter) -> Option<Self> {
+        let id = &r.state.identity;
+        (r.supports_final && r.state.paired && requested()).then(|| Self {
+            dir: r.dir.clone(),
+            public: r.public_key.clone(),
+            counter: r.state.counter,
+            id: Identity {
+                center_id: id.center_id.clone(),
+                node_id: id.node_id.clone(),
+                generation: id.generation,
+            },
+        })
     }
-    last.send(&r.dir, &mut r.state, &r.client, n).await
+
+    pub(super) fn store(&self, status: &supervisor::Status) -> ResultType<()> {
+        ensure!(
+            status.metrics.sessions == 0
+                && !self.dir.join(SUPERVISED).try_exists()?
+                && !self.dir.join(NAME).try_exists()?
+                && self.counter < i64::MAX as u64,
+            "unsafe final handoff"
+        );
+        let last = Closing {
+            supervised: true,
+            rejected: false,
+            identity: Identity {
+                center_id: self.id.center_id.clone(),
+                node_id: self.id.node_id.clone(),
+                generation: self.id.generation,
+            },
+            public: self.public.clone(),
+            process: status.process_id.clone(),
+            version: status.version.clone(),
+            sequence: self.counter + 1,
+            reserved: self.counter + 1,
+            rx: status.rx,
+            tx: status.tx,
+        };
+        write_private(&self.dir, SUPERVISED, &last)
+    }
+}
+
+// Tokio cancels the reporter before the worker handle is dropped. Close its
+// gate synchronously and read the old counters while the child still exists.
+#[cfg(target_os = "linux")]
+impl Drop for Reporter {
+    fn drop(&mut self) {
+        let (Some(f), Some(n)) = (Finalizer::new(self), NODE.get()) else {
+            return;
+        };
+        let Some(supervisor) = self.supervisor.as_mut() else {
+            return;
+        };
+        if self.state.management.stopped || self.dir.join(SUPERVISED).exists() {
+            return;
+        }
+        n.close();
+        self.final_status = match supervisor.refresh(n) {
+            Ok(Some(status)) if f.store(&status).is_ok() => "PENDING",
+            _ => "UNCONFIRMED",
+        };
+        self.observe(Some(if self.final_status == "PENDING" {
+            "FINAL_PENDING"
+        } else {
+            "FINAL_UNCONFIRMED"
+        }));
+    }
 }
 
 impl Exit {
     fn finish(&self, n: &Node) -> ResultType<()> {
         let rx = RX.load(Ordering::Relaxed);
         let tx = TX.load(Ordering::Relaxed);
-        if rx == 0 && tx == 0 {
+        if !supervising() && rx == 0 && tx == 0 {
             return Ok(());
         }
         let mut state = load(&self.dir, self.origin.clone(), "", false)?;
@@ -124,21 +280,37 @@ impl Exit {
                 && !self.dir.join(NAME).try_exists()?,
             "Fleet identity changed or outbox busy"
         );
-        let mut last = Closing {
-            identity: Identity {
-                center_id: n.id.center_id.clone(),
-                node_id: n.id.node_id.clone(),
-                generation: n.id.generation,
-            },
-            public: self.public.clone(),
-            process: self.process.clone(),
-            version: version(),
-            sequence: state.counter + 1,
-            reserved: state.counter + 1,
-            rx,
-            tx,
+        let mut last = if supervising() {
+            let path = self.dir.join(SUPERVISED);
+            if !path.try_exists()? {
+                return Ok(());
+            }
+            ensure!(path.symlink_metadata()?.is_file(), "invalid final file");
+            let last: Closing = serde_json::from_slice(&read_small(&path, 4096)?)?;
+            ensure!(
+                last.supervised && last.matches(&state, &self.public),
+                "stale closing"
+            );
+            last
+        } else {
+            Closing {
+                supervised: false,
+                rejected: false,
+                identity: Identity {
+                    center_id: n.id.center_id.clone(),
+                    node_id: n.id.node_id.clone(),
+                    generation: n.id.generation,
+                },
+                public: self.public.clone(),
+                process: self.process.clone(),
+                version: version(),
+                sequence: state.counter + 1,
+                reserved: state.counter + 1,
+                rx,
+                tx,
+            }
         };
-        write_private(&self.dir, NAME, &last)?;
+        write_private(&self.dir, last.name(), &last)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -177,6 +349,8 @@ mod tests {
         let mut state = load(temp.path(), "https://centre.test".into(), id, false).unwrap();
         let public = base64::encode(keys(&state).unwrap().0.as_ref());
         let last = Closing {
+            supervised: false,
+            rejected: false,
             identity: parse_code(id).unwrap(),
             public: public.clone(),
             process: Uuid::new_v4().to_string(),

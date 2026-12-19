@@ -434,8 +434,40 @@ def check_profile_activation_protocol() -> None:
     assert "disconnect_route" in implementation
 
 
+def check_patch_examples() -> None:
+    matrix = read_json(CONTRACTS / "patch/v1/compatibility.json")
+    version = (ROOT / "PATCH_VERSION").read_text().strip()
+    assert matrix["candidate"].endswith("-patch-v" + version)
+    assert set(matrix["gates"]) == {"functional", "A26", "A27", "A28"}
+    final, static, readiness = (matrix[k] for k in ("C01", "C02", "C03"))
+    assert not final["enabled_by_default"]
+    assert final["offer_and_accept"] == {"X-Starry-Fleet-Final": "1"}
+    body = final["signed_body_excerpt"]
+    ack = final["reply_excerpt"]["final_ack"]
+    assert body["draining"] and body["final_meter"] == 1
+    assert set(ack) == {"process_id", "sequence", "rx_bytes", "tx_bytes"}
+    assert all(body["sample"][k] == v for k, v in ack.items())
+    assert body["sample"]["sequence"] <= body["counter"]
+    assert set(final["idempotency"]) == {"center_id", "node_id", "generation", "sample.process_id", "sample.sequence"}
+    assert all(row.get("meter") is None for row in static["cases"])
+    assert set(static["projection"]) == {*static["key"], "meter"}
+    schema = read_json(CONTRACTS / "relay-telemetry/v1/telemetry.schema.json")
+    assert "static_meter" not in schema["required"]
+    assert set(schema["properties"]["static_meter"]["required"]) == {"rx_bytes", "tx_bytes"}
+    relay = read_json(CONTRACTS / "control/v1/examples/relays.json")["relays"][0]
+    assert relay["meter"]["sampled_at_unix_ms"] == relay["websocket"]["observed_at_unix_ms"]
+    assert relay["meter"]["source"] == relay["readiness"]["source"] == "static"
+    assert readiness["local"]["center_eligible"] is None
+    binding = readiness["registration_example"]
+    assert set(binding) == {"format", "origin", "center_id", "node_id", "generation", "address", "features"}
+    assert set(binding["features"]) == {"native", "metrics"}
+    caps = read_json(CONTRACTS / "control/v1/examples/capabilities.json")["capabilities"]
+    assert caps["readiness"] == caps["static_meter"] == 1
+
+
 def main() -> None:
     check_json_contracts()
+    check_patch_examples()
     check_openapi_surface()
     check_auth_fixtures()
     check_release_version()

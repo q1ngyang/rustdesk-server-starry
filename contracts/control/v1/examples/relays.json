@@ -4,9 +4,11 @@
   "relays": [
     {
       "id": "relay-asia-1.example.com:21117",
-      "version": "1.1.16-patch-v1.4.0",
+      "version": "1.1.16-patch-v1.4.1",
       "capabilities": {"relay_probe_protocol": 1, "relay_load_protocol": 1},
       "quality_candidate": true,
+      "readiness": {"source":"static","sampled_at_unix_ms":1787047170000,"reason":"READY_LOCAL","retryable":false,"native":true,"wss":true,"admitted":true},
+      "meter": {"source":"static","range":"process","sampled_at_unix_ms":1787047170000,"rx_bytes":123456,"tx_bytes":123450},
       "configured_order": 0,
       "native": {"state": "online", "observed_at": "2026-08-18T10:00:00Z"},
       "websocket": {

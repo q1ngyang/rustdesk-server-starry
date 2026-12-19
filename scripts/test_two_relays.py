@@ -175,6 +175,40 @@ try:
     wait_for(a, lambda native, ws: healthy(native, ws) and ws['telemetry_restarts'] >= 1)
     step(7, 'restart')
     assert procs['client'].wait(4) == 0
+    def observed(label, port):
+        payload = json.loads(Path(label + '.json').read_text())
+        return payload['relays']['relays'][ports.index(port)]
+
+    def static(label, port):
+        r = observed(label, port)
+        m = r['meter']
+        ws = r['websocket']
+        assert m['source'] == 'static' and m['range'] == 'process'
+        assert m['sampled_at_unix_ms'] == ws['observed_at_unix_ms']
+        assert ws['telemetry_sequence'] > 0 and ws['process_instance_id']
+        assert r['readiness']['source'] == 'static'
+        return r
+
+    if os.environ.get('STARRY_TEST_LEGACY_TELEMETRY') == '1':
+        for label in ('healthy', 'retry', 'recovered', 'wss_back', 'restart'):
+            for port in ports:
+                assert observed(label, port).get('meter') is None
+        print('PASS legacy telemetry health and routing, no invented counters')
+    else:
+        old = static('healthy', a)
+        drained = static('drain', a)
+        assert drained['readiness']['reason'] == 'DRAINING'
+        assert drained['websocket']['process_instance_id'] == old['websocket']['process_instance_id']
+        assert drained['websocket']['telemetry_sequence'] > old['websocket']['telemetry_sequence']
+        for key in ('rx_bytes', 'tx_bytes'):
+            assert drained['meter'][key] > old['meter'][key]
+            assert static('retry', a)['meter'][key] >= drained['meter'][key]
+        assert observed('node_down', a).get('meter') is None
+        assert observed('wss_down', b).get('meter') is None
+        assert static('wss_back', b)['meter']['rx_bytes'] > 0
+        new = static('restart', a)
+        assert new['websocket']['process_instance_id'] != old['websocket']['process_instance_id']
+        print('PASS static process counters, drain, stale exclusion and new epoch', flush=True)
     for label in ('drain', 'retry'):
         sample = json.loads(Path(label + '.json').read_text())
         for mode in ('native', 'wss', 'mixed'):

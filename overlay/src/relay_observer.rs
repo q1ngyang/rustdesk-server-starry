@@ -82,6 +82,9 @@ pub(crate) struct RelayRuntimeView {
     pub(crate) native: NativeRuntimeStatus,
     pub(crate) websocket: WebSocketRuntimeStatus,
     pub(crate) eligible_for: Vec<String>,
+    pub(crate) readiness: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) meter: Option<Value>,
     pub(crate) referenced_by_rules: Vec<String>,
 }
 
@@ -145,6 +148,31 @@ impl RelayRuntimeView {
 impl RelayRuntimeSnapshot {
     pub(crate) fn manages(&self, address: &str) -> bool {
         self.fleet.manages(address)
+    }
+    pub(crate) fn readiness(&self, auth: bool) -> Value {
+        let mut found = false;
+        let mut native = false;
+        let mut wss = false;
+        for relay in self.relays.iter().filter(|r| !self.manages(&r.id)) {
+            found = true;
+            if relay.admission_exclusion().is_none() {
+                native |= relay.eligible_for.iter().any(|p| p == "native");
+                wss |= relay.eligible_for.iter().any(|p| p == "wss") && !relay.websocket.stale;
+            }
+        }
+        let hbbs = self.is_consistent() && auth;
+        let reason = if !hbbs {
+            "HBBS_NOT_READY"
+        } else if !found {
+            "NO_STATIC_RELAY"
+        } else if !native {
+            "PATH_FAILED"
+        } else {
+            "READY_LOCAL"
+        };
+        serde_json::json!({"source":"hbbs","observed_at":chrono::Utc::now().timestamp(),
+            "hbbs":hbbs,"local_control":true,"static_native":found.then_some(native),
+            "static_wss":found.then_some(wss),"reason":reason,"retryable":reason!="READY_LOCAL"})
     }
     pub(crate) fn is_consistent(&self) -> bool {
         self.relay_pool_generation == self.config_generation
@@ -632,11 +660,26 @@ fn build_snapshot(
                     error_code: endpoint.and_then(|endpoint| endpoint.error_code.clone()),
                     error_message: endpoint.and_then(|endpoint| endpoint.error_message.clone()),
                 },
+                readiness: Value::Null,
+                meter: endpoint.filter(|e| !e.stale && e.state=="healthy" && e.error_code.is_none())
+                    .and_then(|e| e.load.as_ref()).and_then(|l| {
+                        let m = l.static_meter?;
+                        Some(serde_json::json!({"source":"static","range":"process",
+                            "sampled_at_unix_ms":l.observed_at_unix_ms, "rx_bytes":m.rx_bytes,"tx_bytes":m.tx_bytes}))
+                    }),
                 eligible_for,
                 referenced_by_rules: rule_references
                     .remove(&relay.to_ascii_lowercase())
                     .unwrap_or_default(),
             };
+            let w=&view.websocket;
+            let reason=if w.stale && w.configured {"STALE"} else if w.draining==Some(true) {"DRAINING"}
+                else if w.active_sessions.zip(w.capacity_sessions).is_some_and(|(n,max)|n>=max) {"FULL"}
+                else if view.admission_exclusion().is_some() {"ADMISSION_CLOSED"}
+                else if !native || (w.configured && !websocket_healthy) {"PATH_FAILED"} else {"READY_LOCAL"};
+            view.readiness=serde_json::json!({"source":"static","reason":reason,"retryable":reason!="READY_LOCAL",
+                "sampled_at_unix_ms":w.observed_at_unix_ms,"native":native,"wss":w.configured.then_some(websocket_healthy),
+                "admitted":view.admission_exclusion().is_none()});
             view.quality_candidate &= view.admission_exclusion().is_none();
             view
         })
@@ -746,6 +789,8 @@ mod tests {
                 ..Default::default()
             },
             eligible_for: vec!["native".to_owned()],
+            readiness: Value::Null,
+            meter: None,
             referenced_by_rules: Vec::new(),
         }
     }

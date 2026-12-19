@@ -35,8 +35,8 @@
   "report_extension": {
     "operations": {
       "upgrade_backend": "approved_worker",
-      "supervisor_version": "1.1.16-patch-v1.4.0",
-      "worker_version": "1.1.16-patch-v1.4.0",
+      "supervisor_version": "1.1.16-patch-v1.4.1",
+      "worker_version": "1.1.16-patch-v1.4.1",
       "process_id": "00000003-1111-4111-8111-111111111111",
       "selected_release": "installed",
       "recovery": "NONE",
@@ -59,7 +59,7 @@
   "after_upgrade": {
     "operations": {
       "upgrade_backend": "approved_worker",
-      "supervisor_version": "1.1.16-patch-v1.4.0",
+      "supervisor_version": "1.1.16-patch-v1.4.1",
       "worker_version": "1.1.16-patch-v1.4.1",
       "process_id": "00000004-1111-4111-8111-111111111111",
       "selected_release": "1.1.16-patch-v1.4.1",

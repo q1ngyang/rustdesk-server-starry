@@ -217,6 +217,8 @@ impl Reporter {
             self.state.management.detail = Some(detail);
         }
         persist(&self.dir, &self.state)?;
+        #[cfg(target_os = "linux")]
+        let finalizer = final_meter::Finalizer::new(self);
         let m = &mut self.state.management;
         let mut lines = vec![];
         let now = unix_time();
@@ -262,7 +264,7 @@ impl Reporter {
                     .supervisor
                     .as_mut()
                     .map_or("SERVICE_HELPER_MISSING", |s| {
-                        s.apply(node, m, &cmd.action, "", None)
+                        s.apply(node, m, &cmd.action, "", None, finalizer.as_ref())
                     }),
                 #[cfg(target_os = "linux")]
                 "upgrade_check"
@@ -323,7 +325,7 @@ impl Reporter {
                             if self.v2 && pin.is_none() {
                                 return "CHECK_REQUIRED";
                             }
-                            s.apply(node, m, "upgrade", target, pin)
+                            s.apply(node, m, "upgrade", target, pin, finalizer.as_ref())
                         })
                 }
                 _ => "ACTION_NOT_ALLOWED",
@@ -344,7 +346,7 @@ impl Reporter {
     }
 }
 
-fn valid_address(addr: &str) -> bool {
+pub(super) fn valid_address(addr: &str) -> bool {
     let Ok(url) = url::Url::parse(&format!("tcp://{addr}")) else {
         return false;
     };
@@ -357,7 +359,7 @@ fn valid_address(addr: &str) -> bool {
         && url.port().is_some_and(|port| port > 0)
 }
 
-fn valid_wss(addr: &str) -> bool {
+pub(super) fn valid_wss(addr: &str) -> bool {
     url::Url::parse(addr).is_ok_and(|u| {
         u.scheme() == "wss"
             && u.has_host()

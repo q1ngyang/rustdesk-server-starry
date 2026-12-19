@@ -542,6 +542,40 @@ components:
       required: [ready, config, auth]
       properties:
         ready: {type: boolean}
+        readiness:
+          type: object
+          required: [source, observed_at, reason, retryable, hbbs, local_control]
+          properties:
+            source: {const: hbbs}
+            observed_at: {type: integer, description: Unix seconds}
+            reason: {type: string}
+            retryable: {type: boolean}
+            hbbs: {type: boolean}
+            local_control: {type: boolean}
+            agent_control: {type: boolean}
+            static_native: {type: [boolean, "null"]}
+            static_wss: {type: [boolean, "null"]}
+        stages:
+          type: [object, "null"]
+          additionalProperties: false
+          required: [totals, ttl_seconds, recent]
+          properties:
+            totals: {type: object, additionalProperties: {type: integer, minimum: 0}}
+            ttl_seconds: {const: 30}
+            recent:
+              type: array
+              maxItems: 128
+              items:
+                type: object
+                additionalProperties: false
+                required: [phase, at_ms]
+                properties:
+                  phase: {type: string}
+                  at_ms: {type: integer}
+                  attempt: {type: integer}
+                  elapsed_ms: {type: integer}
+                  endpoint_revision: {type: integer}
+                  heartbeat_age_ms: {type: integer}
         config: {$ref: "#/components/schemas/RuntimeConfigState"}
         auth:
           type: object
@@ -571,6 +605,24 @@ components:
       required: [id, version, capabilities, quality_candidate, configured_order, native, websocket, eligible_for, referenced_by_rules]
       properties:
         id: {type: string}
+        readiness:
+          type: object
+          required: [source, reason, retryable]
+          properties:
+            source: {enum: [static, hbbs]}
+            sampled_at_unix_ms: {type: [integer, "null"]}
+            reason: {type: string}
+            retryable: {type: boolean}
+        meter:
+          type: [object, "null"]
+          additionalProperties: false
+          required: [source, range, sampled_at_unix_ms, rx_bytes, tx_bytes]
+          properties:
+            source: {const: static}
+            range: {const: process}
+            sampled_at_unix_ms: {type: integer, minimum: 0}
+            rx_bytes: {type: integer, minimum: 0}
+            tx_bytes: {type: integer, minimum: 0}
         version: {type: [string, "null"], description: Exact Starry HBBR version observed in the most recent successful WSS handshake; null for legacy or unprobed Relays.}
         capabilities:
           type: object

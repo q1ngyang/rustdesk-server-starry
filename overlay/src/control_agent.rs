@@ -528,7 +528,7 @@ async fn capabilities(
         "starry.control.read",
         &request_id,
     )?;
-    let _ = local_client::call(state.local_address, &request_id, "capabilities", json!({}))
+    let upstream = local_client::call(state.local_address, &request_id, "capabilities", json!({}))
         .await
         .map_err(|error| ApiProblem::from_agent(error, request_id.clone()))?;
     let runtime = local_client::call(
@@ -556,6 +556,11 @@ async fn capabilities(
         "profile_activation_lease": 1,
         "peer_registry": 2
     });
+    for key in ["static_meter", "readiness"] {
+        if upstream[key].as_u64() == Some(1) {
+            capabilities[key] = json!(1);
+        }
+    }
     if state.peer_access_enabled {
         let local = local_client::call(state.local_address, &request_id, "capabilities", json!({}))
             .await
@@ -1276,6 +1281,10 @@ async fn proxy_empty(
     let result = local_client::call(state.local_address, &request_id, method, json!({}))
         .await
         .map_err(|error| ApiProblem::from_agent(error, request_id))?;
+    let mut result = result;
+    if method == "status" && result["readiness"].is_object() {
+        result["readiness"]["agent_control"] = json!(true);
+    }
     Ok(Json(result))
 }
 
