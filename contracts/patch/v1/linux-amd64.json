@@ -1,0 +1,901 @@
+{
+  "format": 1,
+  "version": "1.1.16-patch-v1.4.1",
+  "implementation": "87adae000fb66a7cf5a299d600f9722768d311fb",
+  "platform": "linux/amd64",
+  "scope": "single physical host, private Docker networks, emulated egress gateways and QEMU, no public or cross-machine acceptance",
+  "release": "BLOCKED",
+  "sha256": {
+    "basebin": {
+      "hbbr": "2f6e904ed05ba1628002459978a5df3271309677841e2eab83e4440ab79fc328",
+      "hbbs": "dabe41ff9408b289e3fb71370a9528543afd3b7eaeebb657ae9bace7e6fb81cb",
+      "rustdesk-utils": "771f2c09fa1876832fe7a0153f90d249f1e5166b2311c86ed0e671c785638a04",
+      "starry-control-agent": "85c78c0b072bcabc9e3221d1f45bdbee0ab4791f36776ffce1505f6862d8c840"
+    },
+    "bin": {
+      "hbbr": "640067f7599d1ce27d8093214e2817b0a39065748a050df1e9a3685d48fbf820",
+      "hbbs": "150b97cb25f07ed8bbfea2ec93c098155c1de2f77edbc08fd07877b5a0f8ff65",
+      "rustdesk-utils": "771f2c09fa1876832fe7a0153f90d249f1e5166b2311c86ed0e671c785638a04",
+      "starry-control-agent": "48a42f2dfeeaa03eea8b5e9fe2c1aaaf1f1df47325d99855405927a3d3539849"
+    }
+  },
+  "official_client": {
+    "version": "RustDesk 1.5.5 Linux",
+    "manifest_sha256": "3d4f92113e9d52e0b11ad8d464afbc27dbf9014c2498016723efc7cd8c57d020",
+    "installed_files": 96,
+    "proto_commit": "4aa4ed26519b15ede45ca3fa5b955c687b4cd3ae",
+    "proto_sha256": "f5fac24cd1167dc6018729672aace5ac7d2311b8a13555062cbaf161010a5448"
+  },
+  "kessoku": {
+    "kind": "archived 3.1.0 development fixture only",
+    "api_sha256": "ad12b31d66c691382f3e5b19497cd507f12b004deb9b4211cdd90be279405962",
+    "asset_list_sha256": "cc6c4b37c37e3187538cabfb69da16762832ee0b0a0a53cc19ca5a85a1a3ce1c",
+    "K03": false,
+    "K04": false
+  },
+  "generated": {
+    "baseline": {
+      "src/rendezvous_server.rs": "cef080ff2aed27109de553f4a72771885c08ffc4565c71b877a48b466c8e68af",
+      "libs/hbb_common/protos/rendezvous.proto": "ab53ca8c7501c9b80377717fb09495dc815ee5125afe63576123f5fecdb1afa2"
+    },
+    "candidate": {
+      "src/rendezvous_server.rs": "b030557f4712cba541a1a173d79db7b62e3022c23e3912bf51970e41858e3566",
+      "libs/hbb_common/protos/rendezvous.proto": "575c975ced23cc679595329a2e701152918ec22d84cd35c176257eabca68ff1a"
+    }
+  },
+  "nat": {
+    "script_sha256": "db938347d68b60d56f587fad99278f2558904bb09adeb33850d8fda21d329ad6",
+    "address": "assigned container bridge IPv4, not loopback",
+    "baseline": [
+      "TCP passed",
+      "UDP timed out"
+    ],
+    "candidate": [
+      "TCP passed",
+      "UDP passed"
+    ]
+  },
+  "tests": {
+    "rust_default": 181,
+    "rust_explicit": [
+      "webrtc_capacity_absolute_lifetime_and_restart",
+      "hbbs_sustains_one_thousand_registered_idle_websockets",
+      "two_relay_observation"
+    ],
+    "real_processes": [
+      "HBBS",
+      "HBBR",
+      "Control Agent",
+      "RustDesk 1.5.5"
+    ],
+    "receiver_fixture_only": [
+      "K03",
+      "K04"
+    ]
+  },
+  "paths": {
+    "auto-ba": {
+      "selected": "TCP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5209,
+      "peer_udp_bytes": 84,
+      "peer_tcp_bytes": 148227,
+      "hbbr_network_bytes": 2966
+    },
+    "early-ab": {
+      "selected": "Relay",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5374,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 155668,
+      "since_heartbeat_ms": 1092,
+      "mapping": "short",
+      "expired_seen": 0,
+      "single_loss": 0,
+      "saved_relay_preference": true,
+      "server": {
+        "native_sent": 1,
+        "relay_answer": 1
+      }
+    },
+    "early-ba": {
+      "selected": "UDP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5232,
+      "peer_udp_bytes": 82753,
+      "peer_tcp_bytes": 60,
+      "hbbr_network_bytes": 2638,
+      "since_heartbeat_ms": 1143,
+      "mapping": "short",
+      "expired_seen": 0,
+      "single_loss": 0,
+      "server": {
+        "udp_offer": 1,
+        "tcp_offer": 1,
+        "native_sent": 2,
+        "udp_answer": 1,
+        "tcp_answer": 1
+      }
+    },
+    "early-jb": {
+      "selected": "WebSocket",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5180,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 152078,
+      "since_heartbeat_ms": 1091,
+      "mapping": "short",
+      "expired_seen": 0,
+      "single_loss": 0,
+      "server": {
+        "native_sent": 2,
+        "relay_answer": 2
+      }
+    },
+    "fallback-gh": {
+      "selected": "WebSocket",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 7573,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 298356,
+      "signal": {
+        "offer_in": 1,
+        "offer_out": 1,
+        "answer_in": 1,
+        "answer_out": 1,
+        "ice_in": 3,
+        "ice_out": 2
+      }
+    },
+    "force-ab": {
+      "selected": "Relay",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5199,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 300312
+    },
+    "force-jb": {
+      "selected": "WebSocket",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5234,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 153026,
+      "since_heartbeat_ms": 1114,
+      "mapping": "force",
+      "expired_seen": 0,
+      "single_loss": 0,
+      "server": {
+        "native_sent": 1,
+        "relay_answer": 1
+      }
+    },
+    "late-ab": {
+      "selected": "Relay",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 11954,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 153570,
+      "since_heartbeat_ms": 7103,
+      "mapping": "short",
+      "expired_seen": 2,
+      "single_loss": 0,
+      "saved_relay_preference": true,
+      "server": {
+        "native_sent": 3,
+        "relay_answer": 1
+      }
+    },
+    "late-ba": {
+      "selected": null,
+      "paired": 0,
+      "frame": false,
+      "keyboard": false,
+      "since_heartbeat_ms": 7143,
+      "mapping": "short",
+      "expired_seen": 4,
+      "single_loss": 0,
+      "server": {
+        "tcp_offer": 4,
+        "native_sent": 6,
+        "udp_offer": 2,
+        "tcp_answer": 2
+      }
+    },
+    "late-jb": {
+      "selected": "WebSocket",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 11768,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 154052,
+      "since_heartbeat_ms": 7105,
+      "mapping": "short",
+      "expired_seen": 2,
+      "single_loss": 0,
+      "server": {
+        "native_sent": 3,
+        "relay_answer": 1
+      }
+    },
+    "lost-ab": {
+      "selected": "Relay",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5411,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 153154,
+      "since_heartbeat_ms": 1113,
+      "mapping": "lost",
+      "expired_seen": 0,
+      "single_loss": 1,
+      "saved_relay_preference": true,
+      "server": {
+        "native_sent": 2,
+        "relay_answer": 2
+      }
+    },
+    "lost-ba": {
+      "selected": "UDP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5199,
+      "peer_udp_bytes": 86098,
+      "peer_tcp_bytes": 60,
+      "hbbr_network_bytes": 328,
+      "since_heartbeat_ms": 1101,
+      "mapping": "lost",
+      "expired_seen": 0,
+      "single_loss": 1,
+      "server": {
+        "udp_offer": 1,
+        "tcp_offer": 1,
+        "native_sent": 2,
+        "udp_answer": 1,
+        "tcp_answer": 1
+      }
+    },
+    "lost-jb": {
+      "selected": "WebSocket",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5202,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 155365,
+      "since_heartbeat_ms": 1112,
+      "mapping": "lost",
+      "expired_seen": 0,
+      "single_loss": 1,
+      "server": {
+        "native_sent": 1,
+        "relay_answer": 1
+      }
+    },
+    "mixed-dj": {
+      "selected": "Relay",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5213,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 310729
+    },
+    "mixed-jc": {
+      "selected": "WebSocket",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5792,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 307910
+    },
+    "nopeerudp-ba": {
+      "selected": "TCP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5226,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 152201,
+      "hbbr_network_bytes": 2972
+    },
+    "one-ac": {
+      "selected": "TCP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5193,
+      "peer_udp_bytes": 84,
+      "peer_tcp_bytes": 148989,
+      "hbbr_network_bytes": 2948
+    },
+    "one-ca": {
+      "selected": "TCP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5193,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 152581,
+      "hbbr_network_bytes": 5239
+    },
+    "ports-ab": {
+      "selected": "UDP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5200,
+      "peer_udp_bytes": 162640,
+      "peer_tcp_bytes": 120,
+      "hbbr_network_bytes": 5276,
+      "socket_samples": 8,
+      "local_ports": {
+        "a": 52613,
+        "b": 44909
+      }
+    },
+    "ports-ba": {
+      "selected": "UDP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5400,
+      "peer_udp_bytes": 164480,
+      "peer_tcp_bytes": 120,
+      "hbbr_network_bytes": 2966,
+      "socket_samples": 8,
+      "local_ports": {
+        "a": 49378,
+        "b": 41475
+      }
+    },
+    "renew-ba": {
+      "selected": "TCP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 11800,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 76192,
+      "hbbr_network_bytes": 2638,
+      "since_heartbeat_ms": 7110,
+      "mapping": "short",
+      "expired_seen": 4,
+      "single_loss": 0,
+      "server": {
+        "udp_offer": 2,
+        "tcp_offer": 4,
+        "native_sent": 6,
+        "tcp_answer": 2
+      }
+    },
+    "renew2-ba": {
+      "selected": "TCP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 11834,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 79059,
+      "hbbr_network_bytes": 2638,
+      "since_heartbeat_ms": 7120,
+      "mapping": "short",
+      "expired_seen": 4,
+      "single_loss": 0,
+      "server": {
+        "tcp_offer": 4,
+        "native_sent": 6,
+        "udp_offer": 2,
+        "tcp_answer": 2
+      }
+    },
+    "reply-ba": {
+      "selected": "UDP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 8212,
+      "peer_udp_bytes": 86180,
+      "peer_tcp_bytes": 60,
+      "hbbr_network_bytes": 2638,
+      "since_heartbeat_ms": 1119,
+      "mapping": "response",
+      "expired_seen": 1,
+      "single_loss": 1,
+      "server": {
+        "udp_offer": 2,
+        "tcp_offer": 1,
+        "native_sent": 3,
+        "tcp_answer": 1,
+        "udp_answer": 1
+      }
+    },
+    "stablelate-ab": {
+      "selected": "Relay",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5224,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 155176,
+      "since_heartbeat_ms": 8119,
+      "mapping": "stable",
+      "expired_seen": 1,
+      "single_loss": 0,
+      "saved_relay_preference": true,
+      "server": {
+        "native_sent": 1,
+        "relay_answer": 1
+      }
+    },
+    "stablelate-ba": {
+      "selected": "UDP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5225,
+      "peer_udp_bytes": 84000,
+      "peer_tcp_bytes": 60,
+      "hbbr_network_bytes": 328,
+      "since_heartbeat_ms": 11131,
+      "mapping": "stable",
+      "expired_seen": 2,
+      "single_loss": 0,
+      "server": {
+        "tcp_offer": 1,
+        "native_sent": 2,
+        "udp_offer": 1,
+        "udp_answer": 1,
+        "tcp_answer": 1
+      }
+    },
+    "stablelate-jb": {
+      "selected": "WebSocket",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5187,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 152718,
+      "since_heartbeat_ms": 8096,
+      "mapping": "stable",
+      "expired_seen": 1,
+      "single_loss": 0,
+      "server": {
+        "native_sent": 1,
+        "relay_answer": 1
+      }
+    },
+    "tcp-cd": {
+      "selected": "TCP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5588,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 153201,
+      "hbbr_network_bytes": 2947
+    },
+    "tcp-dc": {
+      "selected": "TCP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5779,
+      "peer_udp_bytes": 0,
+      "peer_tcp_bytes": 150641,
+      "hbbr_network_bytes": 2999
+    },
+    "udp-ab": {
+      "selected": "UDP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5215,
+      "peer_udp_bytes": 163346,
+      "peer_tcp_bytes": 120,
+      "hbbr_network_bytes": 2946
+    },
+    "udp-ba": {
+      "selected": "UDP",
+      "paired": 0,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5207,
+      "peer_udp_bytes": 162576,
+      "peer_tcp_bytes": 120,
+      "hbbr_network_bytes": 5244
+    },
+    "wss-gh": {
+      "selected": "WebRTC",
+      "paired": 1,
+      "frame": true,
+      "keyboard": true,
+      "frame_ms": 5584,
+      "peer_udp_bytes": 171039,
+      "peer_tcp_bytes": 0,
+      "hbbr_network_bytes": 2948,
+      "signal": {
+        "offer_in": 1,
+        "offer_out": 1,
+        "answer_in": 1,
+        "answer_out": 1,
+        "ice_in": 4,
+        "ice_out": 4
+      }
+    }
+  },
+  "file": {
+    "selected": "UDP",
+    "controller": "A",
+    "receiver": "separate Linux seat0 guest",
+    "port_pair": [
+      53649,
+      55412
+    ],
+    "bytes": [
+      196608,
+      262144
+    ],
+    "order": [
+      "guest-to-A",
+      "A-to-guest"
+    ],
+    "sha256": [
+      "8235aa0e11b335dc73d5f3da62b1808f8eb8abc1cf085d92a715cae4d05ad543",
+      "c04f5ae495678fb531e1ff3cc665a39f78935753f70b462b62cb831a718bd372"
+    ],
+    "matching_both_endpoints": true
+  },
+  "readiness": {
+    "before": {
+      "agent_control": true,
+      "hbbs": true,
+      "local_control": true,
+      "observed_at": 1797688211,
+      "reason": "READY_LOCAL",
+      "retryable": false,
+      "source": "hbbs",
+      "static_native": true,
+      "static_wss": true
+    },
+    "down": {
+      "agent_control": true,
+      "hbbs": true,
+      "local_control": true,
+      "observed_at": 1797688227,
+      "reason": "PATH_FAILED",
+      "retryable": true,
+      "source": "hbbs",
+      "static_native": false,
+      "static_wss": false
+    },
+    "recovered": {
+      "agent_control": true,
+      "hbbs": true,
+      "local_control": true,
+      "observed_at": 1797688243,
+      "reason": "READY_LOCAL",
+      "retryable": false,
+      "source": "hbbs",
+      "static_native": true,
+      "static_wss": true
+    }
+  },
+  "static": {
+    "healthy": [
+      {
+        "epoch": 1,
+        "seq": 2,
+        "rx": 0,
+        "tx": 0,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      },
+      {
+        "epoch": 2,
+        "seq": 2,
+        "rx": 0,
+        "tx": 0,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      }
+    ],
+    "drain": [
+      {
+        "epoch": 1,
+        "seq": 4,
+        "rx": 20,
+        "tx": 20,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "DRAINING"
+      },
+      {
+        "epoch": 2,
+        "seq": 4,
+        "rx": 0,
+        "tx": 0,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      }
+    ],
+    "retry": [
+      {
+        "epoch": 1,
+        "seq": 5,
+        "rx": 40,
+        "tx": 40,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "DRAINING"
+      },
+      {
+        "epoch": 2,
+        "seq": 5,
+        "rx": 20,
+        "tx": 20,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      }
+    ],
+    "recovered": [
+      {
+        "epoch": 1,
+        "seq": 6,
+        "rx": 60,
+        "tx": 60,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      },
+      {
+        "epoch": 2,
+        "seq": 6,
+        "rx": 40,
+        "tx": 40,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      }
+    ],
+    "wss_down": [
+      {
+        "epoch": 1,
+        "seq": 7,
+        "rx": 60,
+        "tx": 60,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      },
+      {
+        "epoch": 2,
+        "seq": 6,
+        "rx": null,
+        "tx": null,
+        "eligible": [
+          "native"
+        ],
+        "reason": "STALE"
+      }
+    ],
+    "wss_back": [
+      {
+        "epoch": 1,
+        "seq": 8,
+        "rx": 80,
+        "tx": 80,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      },
+      {
+        "epoch": 2,
+        "seq": 7,
+        "rx": 60,
+        "tx": 60,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      }
+    ],
+    "node_down": [
+      {
+        "epoch": 1,
+        "seq": 8,
+        "rx": null,
+        "tx": null,
+        "eligible": [],
+        "reason": "STALE"
+      },
+      {
+        "epoch": 2,
+        "seq": 8,
+        "rx": 60,
+        "tx": 60,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      }
+    ],
+    "restart": [
+      {
+        "epoch": 3,
+        "seq": 1,
+        "rx": 0,
+        "tx": 0,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      },
+      {
+        "epoch": 2,
+        "seq": 9,
+        "rx": 80,
+        "tx": 80,
+        "eligible": [
+          "native",
+          "wss",
+          "mixed"
+        ],
+        "reason": "READY_LOCAL"
+      }
+    ]
+  },
+  "fleet": {
+    "receiver": "local HTTPS fixture",
+    "variants": [
+      "accounting",
+      "busy",
+      "conflict",
+      "control",
+      "crash",
+      "custom",
+      "direct",
+      "legacy",
+      "light",
+      "mismatch",
+      "offline",
+      "old",
+      "operations",
+      "persist",
+      "recovery",
+      "reject",
+      "rights",
+      "stale",
+      "stopped",
+      "sup",
+      "switch"
+    ],
+    "acknowledged_after_attempts": 3,
+    "credited_once_rx": 360536,
+    "credited_once_tx": 360536,
+    "unobserved_crash_bytes": null,
+    "worker_versions": [
+      "1.4.1",
+      "1.4.0",
+      "1.4.1"
+    ],
+    "each_retired_process": {
+      "rx_bytes": 4098,
+      "tx_bytes": 4098
+    },
+    "outbox_blocked": {
+      "result": "FINAL_PERSIST_FAILED",
+      "stopped": false,
+      "process_replaced": false
+    },
+    "physical_power_cut": false
+  },
+  "idle": {
+    "basebin": {
+      "seconds": 65.0,
+      "one_core_percent": 0.0,
+      "write_bytes": 24576,
+      "wchar": 7797,
+      "reports": 3,
+      "rss_kib": [
+        8396,
+        8408
+      ]
+    },
+    "bin": {
+      "seconds": 65.0,
+      "one_core_percent": 0.015,
+      "write_bytes": 32768,
+      "wchar": 10396,
+      "reports": 4,
+      "rss_kib": [
+        8508,
+        7896
+      ]
+    }
+  },
+  "pending": [
+    "A13/A22 real public & cross-host paths",
+    "late-ba short registration mapping with peer TCP blocked",
+    "external ICE and historical mixed disconnects",
+    "K03/K04 durable receiver, history and billing",
+    "A23 full resource soak",
+    "A26",
+    "A27",
+    "A28",
+    "A25"
+  ]
+}

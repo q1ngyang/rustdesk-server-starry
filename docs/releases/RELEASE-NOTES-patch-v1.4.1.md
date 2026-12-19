@@ -1,0 +1,45 @@
+# Starry 1.1.16-patch-v1.4.1 development candidate
+
+[简体中文](RELEASE-NOTES-patch-v1.4.1.zh-CN.md) · [Machine-readable contract](../../contracts/patch/v1/compatibility.json) · [Local results](../../contracts/patch/v1/linux-amd64.json) · [Replay](../reference/PATCH-141-REPLAY.md)
+
+**Release blocked.** The baseline is official tag `1.1.16-patch-v1.4.0` at `622e78431ed954ea1cc83174cd7132748861999d`. These Linux amd64 executables are for isolated tests. No official image has been produced. Functional completeness, first install A26, adding a relay A27 and maintenance A28 each require independent approval. Cross-host and public paths, Kessoku ingestion and unassisted S6 trials remain open. Keep the existing release lock.
+
+## S01 Native desktop UDP
+
+The baseline replied on TCP 21115 and timed out on UDP 21116 at the same bridge address. The generated protocol lacked three fields. The overlay adds `PunchHoleRequest.udp_port=7`, `PunchHole.udp_port=4` and `PunchHoleResponse.is_udp=9` as int32, int32 and bool.
+
+1. Official 1.5.5 sends an empty TestNatRequest from test_udp_uat. HBBS answers only the exact three bytes `a2 01 00` with the observed source port. Probes and UDP answers share budgets of 4096 events per second globally and 96 per IP, 2048 source buckets and 8192 short-lived mappings. The answer limit is 1400 bytes.
+2. The original TCP or WebSocket request must pass the existing authorization. A traditional UDP offer requires two native IPv4 endpoints, a recent observation of the controller port at its egress and permission for direct traffic. Forced relay, symmetric NAT policy, invalid or absent ports, mixed pairs, trusted dual WSS and extended route selection retain their respective paths. UDP cannot initiate a PunchHoleRequest.
+3. The target's handle_punch_hole sends PunchHoleSent from its punching socket. Its port may differ from registration. Within six seconds the exact echo, target, current endpoint generation, egress and admission state must match. The response consumes the original TCP channel once, returning the observed UDP endpoint, server-selected relay and original signed key semantics. Late, mismatched or UDP LocalAddr return requests cannot redirect traffic. The controller needs a local UDP socket and is_udp. A mapping or IP cannot establish device identity.
+4. Verify the client's final selection, both sockets, traffic, screen, input and file hashes separately. A per-device relay preference can persist after using `/r` on 1.5.5. Use a clean test profile for automatic selection. Client priorities are unchanged.
+
+For a temporary rollback, recreate HBBS with `STARRY_NATIVE_UDP=false`. Registration remains available. The flag suppresses new probes and offers without restoring UDP replies to self-reported addresses.
+
+## S02 Observability
+
+Set `STARRY_STAGE_DIAGNOSTICS=true` on the relevant processes and recreate them. This is off by default. Use the existing authenticated Agent `GET /control/v1/status` to read stages. Process totals count signalling events. Recent observations correlate requests, endpoint revisions, heartbeat age, eligibility, queues, dispatch and replies using local attempt numbers for up to 30 seconds and 128 entries. Contention may drop observations. A disabled or older endpoint returns null or omits the field.
+
+HBBR emits at most 128 STARRY_RELAY_END lines per 30 seconds. First identifies the socket slot observed closing first. Reason distinguishes EOF, read/write errors, timeout and policy. The next action releases the pair. This does not establish packet-level FIN ordering across hosts. New observations exclude addresses, IDs, keys, pairing codes, SDP and candidates. Keep unfiltered application logs private.
+
+Track registration, traditional UDP, TCP, dual trusted WSS WebRTC and actual relay traffic separately. Compare existing STARRY_WEBRTC_STATS with bidirectional offer, answer and ICE observations and the controller's final choice. A successful fallback pairing may precede a WebRTC win. A short mapping with peer TCP blocked produced a no-frame case. TCP answers appeared after the next heartbeat. Retain the failure. Public ICE timeouts and historical mixed disconnects remain unattributed.
+
+## S05 Installation, enrollment and maintenance
+
+- A26 uses capabilities and status on the existing mTLS and service JWT channel with `starry.control.read`. Inspect readiness.hbbs, local_control, agent_control, static_native, static_wss and their observation time. The existing ready field keeps its meaning. NO_STATIC_RELAY means no static relay is configured. Check each path independently, including actual external reachability.
+- A27 keeps the lightweight relay as a single direct HBBR. Optionally supply the non-secret C03 constraints through `STARRY_FLEET_BINDING_FILE`, keeping the invitation in its original separate file. Check HTTPS origin, center and node UUIDs, generation, full endpoint, WSS and features. Local approval remains mandatory. Reject mismatches, duplicates, unknown features or extra privileges in the reply. Preserve the same state directory and identity across interruption. Clear the invitation on success. Explicit enrollment at a new generation follows the existing revocation and repair procedure. Legacy nodes still require manual setup.
+- A28 optionally writes status.json atomically, mode 0600, in an existing private `STARRY_FLEET_STATUS_DIR`, preferably tmpfs. By default there is no extra writer. No new service or network endpoint is required. Check observed_at, sampled_at, stale_after and lease_until in Unix seconds. Render expired observations as STALE. Keep missing times, sessions and permissions unknown. Distinguish PENDING_PAIR, PENDING_CENTER, REPORT_TIMEOUT, PAIR_REJECTED, BINDING_MISMATCH, FEATURE_MISMATCH, DRAINING, FULL, STOPPED, WORKER_UNAVAILABLE and READY_LOCAL. Respect retryable. Explicit stop requires explicit start. On ACTIVE_SESSIONS drain and wait. Local center_eligible is always null.
+- Query `GET /control/v1/relays` with `starry.relay.read`. Match the instance, complete host and port, eligible_for and individual path reasons. Avoid inferring stop intent or current sessions from a stale or generic unavailable result. Verify forwarding separately.
+
+## S03 and S04 Accounting
+
+C01 awaits receiver integration. Supervision requires local `STARRY_FLEET_FINAL_METER=1` and exactly one `X-Starry-Fleet-Final: 1` on a valid ordinary HTTPS response. This is independent of Fleet Ops. Normal v1/v2 bodies stay unchanged. A legacy receiver leaves the final reading unconfirmed. Direct external_image preserves closing.json and the earlier ordinary response semantics without exact confirmation.
+
+Drain before changing workers. Supervision closes admission, checks sessions and saves the old process, actual version and cumulative counters in supervised-closing.json before replacement. Shutdown attempts delivery. Restart replays pending work before current samples. Use the original v1 signature domain and a new counter around the immutable sample. Deduplicate by center, node, generation, process and sequence, then acknowledge exact counters only after persistence. Retry lost and mismatched acknowledgements. Freeze 403 and 409 for reconciliation. Reject stale state. A closing response grants no lease or command. A forced exit before a snapshot leaves an unknown gap.
+
+C02 uses existing authenticated private WSS telemetry. HBBS requests `X-Starry-Static-Meter: 1`. Only static HBBR includes static_meter in its signed payload. Agent static_meter=1 indicates projection support. Check each relay. Key samples by instance UUID, full endpoint, process epoch and sequence. Time is Unix milliseconds. Compute separate deltas for bytes received by the forwarding loop and successfully written bytes. Summing both double-counts one-way delivery. Segment at restart and reject repeated sequences or decreases within an epoch. Managed, older, stale or failed paths have a null or missing meter. Kessoku storage, deduplication, history and billing periods still require testing.
+
+## Upgrade and rollback
+
+Keep config/v4. Pause image updaters, drain individually, check sessions and pending confirmations, stop writes and preserve a consistent backup of configuration, databases, identities, certificates, node state, approvals and binary digests. Rehearse on copies. The deployer owns image replacement. approved_worker changes only the locally approved hbbr executable. Verify the observed worker version, new process and unchanged image identity. Avoid two competing update mechanisms.
+
+Disable diagnostics by removing its switch. Retire readers when disabling the status file. Resolve permission conflicts before proceeding. Reconcile pending samples before disabling C01. If unresolved, stop writes and preserve them separately. Legacy programs cannot read the supervised outbox. Never discard pending samples, reset counters or reuse the new data directory under an old binary. Restore the complete pre-upgrade backup and original 1.4.0 programs to empty directories. Check generation with the center before reopening admission.

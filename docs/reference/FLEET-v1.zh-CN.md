@@ -1,6 +1,6 @@
 # 受管中继 Fleet v1
 
-[English](FLEET-v1.md) · [启用和回退](../releases/RELEASE-NOTES-patch-v1.4.0.zh-CN.md) · [节点操作](../examples/fleet-node/README.zh-CN.md)
+[1.4.1 开发候选](../releases/RELEASE-NOTES-patch-v1.4.1.zh-CN.md) · [English](FLEET-v1.md) · [启用和回退](../releases/RELEASE-NOTES-patch-v1.4.0.zh-CN.md) · [节点操作](../examples/fleet-node/README.zh-CN.md)
 
 ## 信任与持久化
 

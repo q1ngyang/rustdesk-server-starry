@@ -5,6 +5,10 @@
 本文记录 Starry overlay 的变化。完整产物版本由官方 RustDesk Server 版本与 Starry
 patch 版本组合，例如 `1.1.16-patch-v1.4.0`。
 
+## patch-v1.4.1 开发候选
+
+新增原生 UDP 协商、可选阶段观测、就绪信息及协商计量。[核对待验项与回退条件](RELEASE-NOTES-patch-v1.4.1.zh-CN.md)。
+
 ## patch-v1.4.0
 
 支持受管中继、双端地区路由和未登录设备审计。桌面客户端可保持 WebSocket 开启，优先协商 WebRTC，直连不可用时自动尝试中继。升级前请阅读[兼容范围与恢复步骤](RELEASE-NOTES-patch-v1.4.0.zh-CN.md)。

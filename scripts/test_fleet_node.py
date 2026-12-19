@@ -162,6 +162,20 @@ class Centre(http.server.BaseHTTPRequestHandler):
                 h.record.append((h.commands.pop(0)["action"], payload))
             if h.commands:
                 response["command"] = h.commands[0]
+                if getattr(h, "block_persist", None) and h.commands[0]["action"] == "stop":
+                    h.block_persist.mkdir(mode=0o700)
+                    h.worker_before = payload["sample"]["process_id"]
+                if hasattr(h, "previous") and h.commands[0]["action"] == "drain":
+                    # Produce a known tail after the last ordinary sample, before drain.
+                    req = native(relay_request(h.key, uuid.uuid4()))
+                    packet = native(secrets.token_bytes(4096))
+                    with connect(h.port) as a, connect(h.port) as b:
+                        a.sendall(req)
+                        b.sendall(req)
+                        a.sendall(packet)
+                        assert read_exact(b, len(packet)) == packet
+                    time.sleep(.2)
+                    h.tail_size = len(packet)
         if not final:
             h.latest = payload
         if getattr(h, "closing", None) is not None:
@@ -291,6 +305,10 @@ def exercise_management(binary, path, h, env):
         enqueue("upgrade", version=current)
         enqueue("resume")
         return
+    if "--persist-failure" in sys.argv:
+        h.block_persist = path / ".starry-fleet/supervised-closing.json"
+        enqueue("stop")
+        return
     if "--stopped-rebuild" in sys.argv:
         enqueue("stop")
         return
@@ -329,6 +347,8 @@ def verify_operations(h):
                 assert process not in old
             assert ops["process_id"] == report["sample"]["process_id"] == process
         assert [key[3] for key in h.accepted] == old
+        assert all(row["rx_bytes"] == row["tx_bytes"] == h.tail_size for row in h.accepted.values())
+        print("PASS exact final bytes for both actual workers", h.tail_size)
         print("PASS approved 1.4.1 -> 1.4.0 -> 1.4.1, two old process ACKs and unchanged image")
         return
     assert len(h.record) == 5
@@ -665,6 +685,20 @@ def run(binary, path, h):
             if getattr(h,"final",False):
                 assert len(h.accepted) == (2 if hasattr(h, "previous") else 1)
                 print("PASS supervised upgrade final confirmed")
+            return
+        if "--persist-failure" in sys.argv:
+            wait_for(lambda: h.block_persist.is_dir())
+            wait_for(lambda: json.loads(status.read_text())["reason"] == "FINAL_PENDING")
+            state = json.loads((path / ".starry-fleet/node.json").read_text())
+            assert state["management"]["receipt"]["reason"] == "FINAL_PERSIST_FAILED"
+            assert not state["management"]["stopped"] and not h.accepted
+            rejected(h, False, h.key)
+            h.block_persist.rmdir()  # Only the empty directory introduced by this fixture.
+            wait_for(lambda: len(h.record) == 1)
+            report = h.record[0][1]
+            assert not report["receipt"]["ok"] and report["sample"]["process_id"] == h.worker_before
+            assert report["receipt"]["reason"] == "FINAL_PERSIST_FAILED"
+            print("PASS blocked outbox refused stop, persisted failure receipt and kept the same worker")
             return
         if "--stopped-rebuild" in sys.argv:
             wait_for(lambda: len(h.record) == 1 and not h.commands)

@@ -1,6 +1,6 @@
 # Managed Relay Fleet v1
 
-[简体中文](FLEET-v1.zh-CN.md) · [Enable and roll back](../releases/RELEASE-NOTES-patch-v1.4.0.md) · [Node operations](../examples/fleet-node/README.md)
+[1.4.1 development](../releases/RELEASE-NOTES-patch-v1.4.1.md) · [简体中文](FLEET-v1.zh-CN.md) · [Enable and roll back](../releases/RELEASE-NOTES-patch-v1.4.0.md) · [Node operations](../examples/fleet-node/README.md)
 
 ## Trust and persistence
 

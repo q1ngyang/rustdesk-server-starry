@@ -6,6 +6,10 @@ This file records Starry overlay changes. The full artifact version combines
 the official RustDesk Server version with the Starry patch version, for example
 `1.1.16-patch-v1.4.0`.
 
+## patch-v1.4.1 development
+
+Adds native UDP negotiation, optional stage observations, readiness and negotiated accounting. [Review the outstanding gates before testing](RELEASE-NOTES-patch-v1.4.1.md).
+
 ## patch-v1.4.0
 
 Adds managed relays, two-ended routing and audit events for devices without an account session. Desktop clients can keep WebSocket enabled, try WebRTC first and fall back to a relay. Read the [compatibility and recovery notes](RELEASE-NOTES-patch-v1.4.0.md) before upgrading.
