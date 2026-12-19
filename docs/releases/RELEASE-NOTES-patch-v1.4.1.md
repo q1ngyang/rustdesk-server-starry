@@ -1,6 +1,6 @@
 # Starry 1.1.16-patch-v1.4.1 development candidate
 
-[简体中文](RELEASE-NOTES-patch-v1.4.1.zh-CN.md) · [Machine-readable contract](../../contracts/patch/v1/compatibility.json) · [Local results](../../contracts/patch/v1/linux-amd64.json) · [Replay](../reference/PATCH-141-REPLAY.md)
+[简体中文](RELEASE-NOTES-patch-v1.4.1.zh-CN.md) · [Machine-readable contract](../../contracts/patch/v1/compatibility.json) · [Local results](patch-v1.4.1-linux-amd64.json) · [Replay](../reference/PATCH-141-REPLAY.md)
 
 **Release blocked.** The baseline is official tag `1.1.16-patch-v1.4.0` at `622e78431ed954ea1cc83174cd7132748861999d`. These Linux amd64 executables are for isolated tests. No official image has been produced. Functional completeness, first install A26, adding a relay A27 and maintenance A28 each require independent approval. Cross-host and public paths, Kessoku ingestion and unassisted S6 trials remain open. Keep the existing release lock.
 

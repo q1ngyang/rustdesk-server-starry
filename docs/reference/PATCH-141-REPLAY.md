@@ -1,6 +1,6 @@
 # Isolated 1.4.1 verification
 
-[简体中文](PATCH-141-REPLAY.zh-CN.md) · [Interfaces and rollback](../releases/RELEASE-NOTES-patch-v1.4.1.md) · [Individual observations](../../contracts/patch/v1/linux-amd64.json) · [C01–C03](../../contracts/patch/v1/compatibility.json)
+[简体中文](PATCH-141-REPLAY.zh-CN.md) · [Interfaces and rollback](../releases/RELEASE-NOTES-patch-v1.4.1.md) · [Individual observations](../releases/patch-v1.4.1-linux-amd64.json) · [C01–C03](../../contracts/patch/v1/compatibility.json)
 
 ## Inputs
 

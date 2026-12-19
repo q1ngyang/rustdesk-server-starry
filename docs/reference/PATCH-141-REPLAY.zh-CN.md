@@ -1,6 +1,6 @@
 # 1.4.1 隔离复验记录
 
-[English](PATCH-141-REPLAY.md) · [接口、开关及回退](../releases/RELEASE-NOTES-patch-v1.4.1.zh-CN.md) · [逐项观测](../../contracts/patch/v1/linux-amd64.json) · [C01–C03](../../contracts/patch/v1/compatibility.json)
+[English](PATCH-141-REPLAY.md) · [接口、开关及回退](../releases/RELEASE-NOTES-patch-v1.4.1.zh-CN.md) · [逐项观测](../releases/patch-v1.4.1-linux-amd64.json) · [C01–C03](../../contracts/patch/v1/compatibility.json)
 
 ## 固定输入
 

@@ -19,9 +19,10 @@ def digest(path):
 
 
 def verify(root):
-    contract = Path(__file__).resolve().parents[1] / "contracts/patch/v1"
+    repo = Path(__file__).resolve().parents[1]
+    contract = repo / "contracts/patch/v1"
     matrix = read(contract / "compatibility.json")
-    summary = read(contract / "linux-amd64.json")
+    summary = read(repo / "docs/releases/patch-v1.4.1-linux-amd64.json")
     assert matrix["candidate"] == summary["version"]
     assert summary["release"] == "BLOCKED"
     ev = root / "evidence"
