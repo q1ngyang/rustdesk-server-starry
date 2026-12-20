@@ -1,5 +1,6 @@
 """Observations on the existing queues, private control and HBBR pair loop."""
 from pathlib import Path
+from textwrap import indent
 from apply_overlay import replace_once
 
 
@@ -17,6 +18,8 @@ def apply(root: Path) -> None:
         delivery_progress(relay)
     if "let mut read_idle = Duration::ZERO;" not in relay.read_text():
         receive_budget(relay)
+    if "mod relay_io;" not in relay.read_text():
+        duplex(relay)
 
 
 def receive_budget(relay):
@@ -168,3 +171,65 @@ def static_meter(root: Path) -> None:
                  '''let mut offer = req.headers().get_all("x-starry-static-meter").iter();
                 let meter = offer.next().is_some_and(|v|v=="1") && offer.next().is_none();
                 if !add_authenticated_telemetry_headers(&mut response, &request_nonce, meter) {''')
+
+
+def duplex(relay):
+    """Permit one queued write per WS leg without serializing reverse traffic."""
+    replace_once(relay, "async fn relay(\n", """#[path = "relay_io.rs"]
+mod relay_io;
+
+async fn relay(
+""")
+    replace_once(relay, "    fn is_ws(&self) -> bool;", """    fn websocket(&mut self) -> Option<&mut relay_io::Ws> { None }
+    fn is_ws(&self) -> bool;""")
+    impl = "impl StreamTrait for tokio_tungstenite::WebSocketStream<TcpStream> {"
+    replace_once(relay, impl, impl + """
+    fn websocket(&mut self) -> Option<&mut relay_io::Ws> { Some(self) }""")
+    start = "    let mut read_idle = Duration::ZERO;"
+    replace_once(relay, start, start + """
+    let duplex = stream.is_ws() && peer.is_ws();
+    let mut to_stream = None;
+    let mut to_peer = None;""")
+    clock = "        let wait_started = std::time::Instant::now();"
+    replace_once(relay, clock, clock + """
+        let read_stream = to_peer.is_none();
+        let read_peer = to_stream.is_none();""")
+    for source, sender, dest, receiver in [
+        ("peer", "waiting", "stream", "incoming"),
+        ("stream", "incoming", "peer", "waiting"),
+    ]:
+        # Keep the pinned bandwidth, policy and accounting logic for both legs.
+        arm = f"            res = {source}.recv(Some(&mut {sender})) => {{\n"
+        original = relay.read_text().split(arm, 1)[1].split("\n            },", 1)[0]
+        anchor = f"                        if {receiver}.delivery_probe(len) {{"
+        count = "                        fleet_node::forwarded(len);"
+        write = original[original.index(anchor):original.index(count) + len(count)]
+        body = original.replace(write, f"""                        if duplex {{
+                            to_{dest} = Some(relay_io::Delivery::new(bytes.into(), {receiver}.delivery_probe(len)));
+                        }} else {{
+{indent(write, "    ")}
+                        }}""")
+        sock = "peer.as_mut()" if source == "peer" else "stream"
+        replace_once(relay, arm + original, f"""            event = relay_io::event({sock}, &mut {sender}, &mut to_{source}, read_{source}) => {{
+                match event {{
+                    Ok(relay_io::Event::Input(res)) => {{
+{indent(body, "        ")}
+                    }}
+                    Ok(relay_io::Event::Flushed) => {{
+                        let len = to_{source}.take().expect("completed WebSocket frame").len;
+                        {receiver}.traffic(len);
+                        fleet_node::forwarded(len);
+                    }}
+                    Err(error) => {{
+                        ended("{sender}", "write_error");
+                        return Err(error.into());
+                    }}
+                }}""")
+    replace_once(relay, "                read_idle += wait_started.elapsed();",
+                 "                if read_stream && read_peer { read_idle += wait_started.elapsed(); }")
+    measure = """        let [left,right]=pair.measure(uuid,&mut incoming,&mut waiting);
+        if let Some(n)=left {stream.measure_ping(n).await;}
+        if let Some(n)=right {peer.measure_ping(n).await;}"""
+    replace_once(relay, measure, """        if to_stream.is_none() && to_peer.is_none() {
+""" + indent(measure, "    ") + """
+        }""")

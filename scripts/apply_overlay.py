@@ -118,6 +118,7 @@ def copy_overlay(repo_root: Path, upstream: Path) -> None:
         "local_control.rs",
         "native_punch.rs",
         "stages.rs",
+        "relay_io.rs",
         "offered_relays.rs",
         "peer_admission.rs",
         "profile_activation.rs",

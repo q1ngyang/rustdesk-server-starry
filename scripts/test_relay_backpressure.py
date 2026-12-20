@@ -3,11 +3,12 @@
 
 Assign 192.0.2.88/32 to lo inside the disposable namespace only.
 Usage: python3 -B scripts/test_relay_backpressure.py /absolute/path/to/hbbr
-This exercises the shared pair loop without TLS, WebSocket pings or a proxy.
+Exercises native and WebSocket pairs directly against the real relay.
 """
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import select
 import socket
 import subprocess
 import sys
@@ -15,12 +16,49 @@ import tempfile
 import time
 import uuid
 
-from test_fleet_node import b64, native, read_exact, relay_request, reserve
+from test_fleet_node import b64, connect as relay_socket, native, read_exact, relay_request, reserve, ws
 
 
 def connect(port):
     # Standalone hbbr reserves 127/8 for its local management protocol.
     return socket.create_connection(("192.0.2.88", port), 3)
+
+
+def ws_duplex(port, key, reverse):
+    """Deliver reverse messages while the forward TCP write window is closed."""
+    request = relay_request(key, uuid.uuid4())
+    with relay_socket(port, True) as first, relay_socket(port, True) as second:
+        first.sendall(ws(request))
+        second.sendall(ws(request))
+        source, sink = (second, first) if reverse else (first, second)
+        sink.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+        source.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 524288)
+        source.sendall(ws(b"ready"))
+        assert read_exact(sink, 7) == b"\x82\x05ready"
+        data = os.urandom(32768)
+        for count in range(1024):
+            if not select.select([], [source], [], .3)[1]:
+                break
+            source.sendall(ws(count.to_bytes(4, "big") + data))
+        else:
+            raise AssertionError("forward writer never stalled")
+        assert count > 0
+        # The receiver has not read a single payload frame yet.
+        for _ in range(3):
+            marker = os.urandom(23)
+            sink.sendall(ws(marker))
+            assert read_exact(source, 25) == b"\x82\x17" + marker
+        for i in range(count):
+            header = read_exact(sink, 2)
+            if header == b"\x89\x00":
+                sink.sendall(b"\x8a\x80" + os.urandom(4))
+                header = read_exact(sink, 2)
+            assert header == b"\x82\x7e"
+            assert int.from_bytes(read_exact(sink, 2), "big") == len(data) + 4
+            assert read_exact(sink, len(data) + 4) == i.to_bytes(4, "big") + data
+        source.sendall(ws(b"done"))
+        assert read_exact(sink, 6) == b"\x82\x04done"
+        print("WS duplex", reverse, "3 reverse frames during stall,", count, "in order")
 
 
 def transfer(port, key, index):
@@ -82,6 +120,8 @@ def run(binary, root):
                     time.sleep(.1)
             else:
                 raise AssertionError("hbbr did not start")
+            for reverse in (False, True):
+                ws_duplex(port, key, reverse)
             with ThreadPoolExecutor(max_workers=6) as pool:
                 tasks = [pool.submit(transfer, port, key, i) for i in range(6)]
                 for task in tasks:
