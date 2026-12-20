@@ -2712,7 +2712,8 @@ fn atomic_replace_config_with_fault(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(original.mode & 0o7777);
+        // Keep incomplete configuration private even in a shared directory.
+        options.mode(0o600);
     }
     let mut renamed = false;
     let result = (|| -> Result<(), TransactionError> {
@@ -2734,7 +2735,14 @@ fn atomic_replace_config_with_fault(
         })?;
         #[cfg(unix)]
         if original.bytes.is_some() {
+            use std::os::unix::fs::PermissionsExt;
             preserve_owner(&file, original)?;
+            // OpenOptions::mode is filtered by umask. Restore the original
+            // access bits on this descriptor before syncing and publishing.
+            file.set_permissions(fs::Permissions::from_mode(original.mode & 0o777))
+                .map_err(|_| {
+                    TransactionError::internal("Cannot preserve configuration file permissions.")
+                })?;
         }
         if fail_at == Some(ConfigWriteFault::FileSync) {
             return Err(TransactionError::internal(
@@ -2812,13 +2820,10 @@ fn restore_config(path: &Path, original: &OriginalConfig) -> Result<(), Transact
 
 #[cfg(unix)]
 fn preserve_owner(file: &File, original: &OriginalConfig) -> Result<(), TransactionError> {
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::AsRawFd;
-    if same_owner(
-        original.uid,
-        original.gid,
-        unsafe { libc::geteuid() },
-        unsafe { libc::getegid() },
-    ) {
+    let metadata = file.metadata().map_err(|_| unsafe_config_path())?;
+    if same_owner(original.uid, original.gid, metadata.uid(), metadata.gid()) {
         return Ok(());
     }
     // The transaction runs with the Agent's configured filesystem authority. Keeping the
@@ -2960,6 +2965,16 @@ mod tests {
         }
         restore_config(&config_path, &original).unwrap();
         manager.verify_restored_bytes(&original).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let restored = fs::metadata(&config_path).unwrap();
+            assert_eq!(restored.mode() & 0o777, 0o640);
+            assert_eq!(
+                (restored.uid(), restored.gid()),
+                (original.uid, original.gid)
+            );
+        }
         assert_eq!(
             fs::read(&config_path).unwrap(),
             b"version: 3\nrelay_servers: []\n"
