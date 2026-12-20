@@ -1,5 +1,24 @@
 use super::*;
 
+#[test]
+fn delivery_probes_are_directional_and_only_follow_ws_payload() {
+    const STEP: usize = 256 * 1024;
+    let ip = std::net::Ipv4Addr::LOCALHOST.into();
+    let mut ws = paths::Leg::new(-1, ip, true, None);
+    let mut other = paths::Leg::new(-1, ip, true, None);
+    let mut native = paths::Leg::new(-1, ip, false, None);
+    assert!(!native.delivery_probe(4 * STEP));
+    assert!(!ws.delivery_probe(STEP - 1));
+    assert!(!other.delivery_probe(1));
+    assert!(ws.delivery_probe(2));
+    assert!(!ws.delivery_probe(0));
+    assert!(ws.delivery_probe(STEP - 1));
+    assert!(other.delivery_probe(3 * STEP));
+    assert!(!other.delivery_probe(0));
+    assert!(!other.delivery_probe(STEP - 2));
+    assert!(other.delivery_probe(1));
+}
+
 fn code(gen: u64) -> String {
     format!(
         "12345678-1234-1234-1234-123456789abc.99887766-0000-1111-2222-444455556666.{gen}.test-only"

@@ -61,6 +61,7 @@ pub struct Leg {
     ws: bool,
     verified: bool,
     bytes: usize,
+    delivery_bytes: usize,
     challenge: Option<(Instant, [u8; 16])>,
     rtt: Option<u32>,
 }
@@ -89,12 +90,27 @@ impl Leg {
             ws,
             verified: !ws || (trusted && forwarded.is_some()),
             bytes: 0,
+            delivery_bytes: 0,
             challenge: None,
             rtt: None,
         }
     }
     pub fn traffic(&mut self, len: usize) {
         self.bytes = self.bytes.saturating_add(len)
+    }
+    // A proxy can buffer a complete burst for longer than the pair idle
+    // timeout. Queue an empty Ping *in order* with the data so the reader
+    // can report progress even when it sends no application messages.
+    // Never issue timer probes, extend the deadline on writes or count
+    // control frames as payload. One large frame costs at most one Ping.
+    pub fn delivery_probe(&mut self, len: usize) -> bool {
+        const STEP: usize = 256 * 1024;
+        if !self.ws {
+            return false;
+        }
+        let bytes = self.delivery_bytes.saturating_add(len);
+        self.delivery_bytes = bytes % STEP;
+        bytes >= STEP
     }
     pub fn pong(&mut self, bytes: &[u8]) {
         if let Some((start, nonce)) = &self.challenge {

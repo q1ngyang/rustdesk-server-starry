@@ -13,6 +13,32 @@ def apply(root: Path) -> None:
     relay = root / 'src/relay_server.rs'
     if 'hbbs::stages::relay_end' not in relay.read_text():
         forwarding(relay)
+    if "async fn queue_delivery_ping" not in relay.read_text():
+        delivery_progress(relay)
+
+
+def delivery_progress(relay):
+    # The next binary send flushes both frames. The automatic Pong is
+    # consumed by the existing WS read loop. The distinct empty payload
+    # cannot answer the 16-byte Fleet RTT challenge.
+    replace_once(relay, "    fn is_ws(&self) -> bool;",
+                 """    async fn queue_delivery_ping(&mut self) -> ResultType<()> { Ok(()) }
+    fn is_ws(&self) -> bool;""")
+    replace_once(relay, "    async fn measure_ping(&mut self, nonce:[u8;16]){",
+                 """    async fn queue_delivery_ping(&mut self) -> ResultType<()> {
+        self.feed(tungstenite::Message::Ping(Default::default())).await?;
+        Ok(())
+    }
+    async fn measure_ping(&mut self, nonce:[u8;16]){""")
+    for out, leg in [("stream", "incoming"), ("peer", "waiting")]:
+        anchor = f"                        if let Err(e) = {out}.send_raw(bytes.into()).await {{"
+        replace_once(relay, anchor, f"""                        if {leg}.delivery_probe(len) {{
+                            if let Err(e) = {out}.queue_delivery_ping().await {{
+                                ended("{leg}","write_error");
+                                return Err(e.into());
+                            }}
+                        }}
+""" + anchor)
 
 
 def signal(server):
