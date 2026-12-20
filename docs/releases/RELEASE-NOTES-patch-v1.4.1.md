@@ -23,6 +23,14 @@ HBBR emits at most 128 STARRY_RELAY_END lines per 30 seconds. First identifies t
 
 Track registration, traditional UDP, TCP, dual trusted WSS WebRTC and actual relay traffic separately. Compare existing STARRY_WEBRTC_STATS with bidirectional offer, answer and ICE observations and the controller's final choice. A successful fallback pairing may precede a WebRTC win. A short mapping with peer TCP blocked produced a no-frame case. TCP answers appeared after the next heartbeat. Retain the failure. Public ICE timeouts and historical mixed disconnects remain unattributed.
 
+### Full-duplex WebSocket forwarding and retest
+
+Frozen R4 used `0c4d2edc`. Earlier fixes added delivery probes for large transfers and excluded blocked writes from the receive-idle budget. A full write window could still stall reverse messages. Development commit `0ee682a2` keeps the reverse direction readable while a WebSocket pair waits for write readiness. Each direction holds at most one frame. Forwarded bytes are counted after a successful flush. Native and mixed paths keep their existing send behavior.
+
+Run `scripts/test_relay_backpressure.py` against the actual HBBR with both pairing orders. Check that reverse messages arrive before reopening the receive window, then verify frame order, contents, subsequent traffic and idle expiry. Isolated tests covered direct WS and trusted WSS through Caddy. In public R4 trials, one relay completed two bidirectional file runs. The other redialed during both bidirectional and one-way transfers. Retest the new commit on both routes with official 1.5.5 clients and compare original connections, redials, receiver hashes and meters.
+
+Repeat TCP-only tests in both directions. Some incoming SYNs reached the initiating host before its outgoing SYN and triggered an immediate RST. A separate registration port change coincided with a test desktop change. Keep generation and heartbeat checks intact. Natural mapping expiry remains unconfirmed.
+
 ## S05 Installation, enrollment and maintenance
 
 - A26 uses capabilities and status on the existing mTLS and service JWT channel with `starry.control.read`. Inspect readiness.hbbs, local_control, agent_control, static_native, static_wss and their observation time. The existing ready field keeps its meaning. NO_STATIC_RELAY means no static relay is configured. Check each path independently, including actual external reachability.

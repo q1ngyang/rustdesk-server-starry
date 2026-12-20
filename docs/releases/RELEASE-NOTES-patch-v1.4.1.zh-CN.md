@@ -23,6 +23,14 @@ HBBR 的 STARRY_RELAY_END 最多每 30 秒 128 条。first 是首先观察到结
 
 原生登记心跳、传统 UDP、TCP、双可信 WSS 的 WebRTC、实际 HBBR 转发分列。WebRTC 沿用 STARRY_WEBRTC_STATS，另核对两方向 offer、answer、ICE 与主控最终选择。隔离测试中即使已配对也可能最终走 WebRTC。短映射过期同时阻断对端 TCP 的一次拨号没有首帧，下一次有效心跳后观察到了 TCP 应答。保留该失败，不对公网 ICE 超时或历史混合断开归因。
 
+### 双向 WebSocket 转发的修正和复测
+
+冻结的 R4 来自 `0c4d2edc`。此前已补上大文件传送进度探测，并从接收空闲时间中扣除阻塞写入的等待。R4 仍可复现单向写满后反向消息停滞。开发提交 `0ee682a2` 让双 WebSocket 会话在等待可写时继续接收反向消息。每向最多保留一帧，刷新成功后才计入转发量。原生和混合路径保持原有发送方式。
+
+用真实 HBBR 和 `scripts/test_relay_backpressure.py` 复测两种配对顺序。在释放接收窗口前，反向消息就应到达。放开窗口后检查帧序、内容、双向后续消息与空闲清退。直接 WS 和经 Caddy 的可信 WSS 已在隔离环境复测。R4 的公网记录中，一台中继两轮双向文件均完成，另一台双向和单向均曾重拨。新提交仍需用官方 1.5.5 在两条线路分别核对原连接、重拨、接收端文件散列及计量。
+
+纯 TCP 还需交换发起方向复验。出现过对端 SYN 先到、本机先发 RST 再主动发 SYN 的情况。另一次注册端口变化与切换测试桌面同时发生。保留端点代次与心跳检查，未确认映射自然过期。
+
 ## S05 安装、接入、维护
 
 - A26 在原 mTLS 和服务 JWT 管理通道查询 capabilities 及 status，要求 `starry.control.read`。检查 readiness.hbbs、local_control、agent_control、static_native、static_wss 各项和时间。原 ready 字段保持原义。无静态节点时为 NO_STATIC_RELAY，路径失败或不可见时逐项检查。中心进程存活不证明公网可达。
