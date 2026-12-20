@@ -15,6 +15,31 @@ def apply(root: Path) -> None:
         forwarding(relay)
     if "async fn queue_delivery_ping" not in relay.read_text():
         delivery_progress(relay)
+    if "let mut read_idle = Duration::ZERO;" not in relay.read_text():
+        receive_budget(relay)
+
+
+def receive_budget(relay):
+    # Relay forwarding, bandwidth limits and probe writes share the select
+    # loop. Neither socket can be polled during these awaits. Counting that
+    # time as idle lets an overdue tick discard already buffered input.
+    replace_once(relay, """    let mut last_recv_time = std::time::Instant::now();
+    loop {
+        tokio::select! {""", """    // Only charge time spent waiting for inbound traffic. Sending
+    // bytes or a probe is not evidence of progress at the remote end.
+    let mut read_idle = Duration::ZERO;
+    loop {
+        let wait_started = std::time::Instant::now();
+        tokio::select! {""")
+    for source, leg in [("peer", "waiting"), ("stream", "incoming")]:
+        arm = f"""            res = {source}.recv(Some(&mut {leg})) => {{
+                if let Some(Ok(bytes)) = res {{
+                    """
+        replace_once(relay, arm + "last_recv_time = std::time::Instant::now();",
+                     arm + "read_idle = Duration::ZERO;")
+    replace_once(relay, "                if last_recv_time.elapsed().as_secs() > 30 {",
+                 """                read_idle += wait_started.elapsed();
+                if read_idle.as_secs() > 30 {""")
 
 
 def delivery_progress(relay):
