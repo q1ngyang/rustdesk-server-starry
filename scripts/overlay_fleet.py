@@ -108,11 +108,11 @@ def apply(root: Path) -> None:
                 {""")
     replace("                    if let Some(quality_decision) = relay_quality_decision {", """                    let negotiated=relay_quality_decision.is_some();
                     if let Some(quality_decision) = relay_quality_decision {""")
-    replace("                    rr.fast_relay_authorization =", """                    if !rr.relay_server.is_empty()
+    replace("                    rr.fast_relay_authorization =", """                    let denied_by_fleet = !rr.relay_server.is_empty()
                         && !crate::fleet::request_allowed(
                             &rr.relay_server, requirement, browser, controller_effective.ip(), Some(target_ip),negotiated,
-                        )
-                    {
+                        );
+                    if denied_by_fleet {
                         rr.relay_server.clear();
                         rr.webrtc_sdp_answer.clear();
                         rr.relay_quality_decision=Default::default();
@@ -120,6 +120,19 @@ def apply(root: Path) -> None:
                     }
                     if !browser {crate::fleet::v2::assign(&rr.uuid,&rr.relay_server,controller_effective.ip(),target_ip,requirement);}
                     rr.fast_relay_authorization =""")
+    # Only a bound punch has a verified reply channel and an unambiguous
+    # original request type. Do not key this off peer-supplied refusal text.
+    finalize = "                                webrtc::finalize(addr, &mut msg_out, writer);"
+    replace(finalize, finalize + """
+                                if denied_by_fleet {
+                                    // 1.5.5 checks refuse_reason on RequestRelay only.
+                                    // Retire ICE first, then replace the entire oneof.
+                                    msg_out.set_punch_hole_response(PunchHoleResponse {
+                                        failure: punch_hole_response::Failure::OFFLINE.into(),
+                                        other_failure: "Relay no longer available".to_owned(),
+                                        ..Default::default()
+                                    });
+                                }""")
     replace("        let controller = Self::relay_quality_message(dispatch.controller);","""        let req=crate::fleet::transport(websocket_signal::is_websocket_route(dispatch.controller_route).await,dispatch.target_websocket);
         let browser=websocket_signal::is_browser_route(dispatch.controller_route).await ||
             websocket_signal::is_browser_route(dispatch.target_route).await;

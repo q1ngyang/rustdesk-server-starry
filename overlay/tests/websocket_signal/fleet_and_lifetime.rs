@@ -59,6 +59,8 @@ fn fleet_retired_address_rejection_precedes_wss_close() {
                 .arg(format!("--starry-config={}", config.display()))
                 .env("SSL_CERT_FILE", &ca)
                 .env("STARRY_FLEET_STATE_FILE", &state)
+                .env("ALWAYS_USE_RELAY", "N")
+                .env("STARRY_WEBRTC_SIGNAL", "true")
                 .env("RUST_LOG", "warn")
                 .current_dir(&root)
                 .spawn()
@@ -113,6 +115,48 @@ fn fleet_retired_address_rejection_precedes_wss_close() {
                         assert_eq!(reply.relay_server, addr);
                         assert!(reply.refuse_reason.is_empty());
                     }
+                }
+            }
+            // A bound WebRTC offer came from PunchHoleRequest. On this leg
+            // 1.5.5 dials a RelayResponse even when refuse_reason is set.
+            // The explicit RequestRelay acknowledgements above stay unchanged.
+            let public = wait_for_server_key(&_env.root).await;
+            let peer = "17773246";
+            let mut target =
+                connect_registered_via(port, peer, &[43; 16], &[42; 32], None, true).await;
+            let key = format!("sha-256 {}AB", "AB:".repeat(31));
+            let offer = rtc_description("offer", &key, "all");
+            let answer = rtc_description("answer", &key, "all");
+            for addr in [retired, other, static_relay] {
+                let mut source = rtc_socket(port, true, false).await;
+                rtc_send(&mut source, &rtc_punch(peer, &public, "", &offer)).await;
+                let ph = expect_punch(rtc_receive(&mut target).await, static_relay);
+                assert_eq!(ph.webrtc_sdp_offer, offer);
+                let uuid = uuid::Uuid::new_v4().to_string();
+                let mut response = rtc_reply(&ph, peer, &answer, &uuid);
+                response.mut_relay_response().relay_server = addr.to_owned();
+                let mut sender = rtc_socket(port, true, false).await;
+                rtc_send(&mut sender, &response).await;
+                let msg = rtc_receive(&mut source).await;
+                if addr == static_relay {
+                    assert_eq!(msg.relay_response().relay_server, static_relay);
+                    assert_eq!(msg.relay_response().webrtc_sdp_answer, answer);
+                    assert_eq!(msg.relay_response().uuid, uuid);
+                } else {
+                    assert!(
+                        msg.has_punch_hole_response(),
+                        "expected punch failure, got relay={} empty={} refused={}",
+                        msg.has_relay_response(),
+                        msg.relay_response().relay_server.is_empty(),
+                        !msg.relay_response().refuse_reason.is_empty()
+                    );
+                    let failure = msg.punch_hole_response();
+                    assert_eq!(failure.other_failure, "Relay no longer available");
+                    assert!(failure.socket_addr.is_empty());
+                    assert!(failure.pk.is_empty());
+                    assert!(failure.relay_server.is_empty());
+                    assert!(failure.webrtc_sdp_answer.is_empty());
+                    assert!(!msg.has_relay_response());
                 }
             }
         });

@@ -51,3 +51,9 @@ C02 uses existing authenticated private WSS telemetry. HBBS requests `X-Starry-S
 Keep config/v4. Pause image updaters, drain individually, check sessions and pending confirmations, stop writes and preserve a consistent backup of configuration, databases, identities, certificates, node state, approvals and binary digests. Rehearse on copies. The deployer owns image replacement. approved_worker changes only the locally approved hbbr executable. Verify the observed worker version, new process and unchanged image identity. Avoid two competing update mechanisms.
 
 Disable diagnostics by removing its switch. Retire readers when disabling the status file. Resolve permission conflicts before proceeding. Reconcile pending samples before disabling C01. If unresolved, stop writes and preserve them separately. Legacy programs cannot read the supervised outbox. Never discard pending samples, reset counters or reuse the new data directory under an old binary. Restore the complete pre-upgrade backup and original 1.4.0 programs to empty directories. Check generation with the center before reopening admission.
+
+### Relay eligibility lost before a WebRTC answer
+
+RustDesk 1.5.5 dials a RelayResponse during the initial punch. When a locally rejected route belongs to a bound WebRTC punch, HBBS now retires ICE and returns a PunchHoleResponse with a fixed reason and no address, key or SDP. Peer text cannot trigger this translation. Explicit RequestRelay refusals and legacy empty acknowledgements retain their wire format.
+
+After applying the overlay, run `cargo test --locked --offline --test websocket_signal fleet_retired_address_rejection_precedes_wss_close` for retired, unavailable and healthy routes, old acknowledgements and explicit retries. The historical empty address lacked the refusal field in logs. Error 115 alone cannot establish its cause.
