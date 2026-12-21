@@ -21,6 +21,7 @@ pub(super) struct View {
     pub wall: i64,
     pub stats: HashMap<String, [SideStats; 2]>,
     pub sticky: Option<String>,
+    pub(super) handshake: Option<Handshake>,
 }
 fn affinity(s: &Snapshot, f: [&Facts; 2], req: RelayRequirement, geo: &str) -> String {
     digest(serde_json::to_vec(&(&s.center_id, s.revision, f, transports(req), geo)).unwrap())
@@ -75,6 +76,15 @@ impl View {
             });
             scores.push(cost);
             info.insert(m.id.clone(),json!({"source":if cost.is_some(){"cohort"}else{"server_health"},"controller":pair[0],"target":pair[1],"cost_x4":cost,"confidence":if cost.is_some(){"estimated"}else{"unavailable"},"reason":reason}));
+        }
+        // Never override measured paths, fixed priority or weighted choices.
+        if nodes.len() > 1 && scores.iter().all(Option::is_none) {
+            if let Some(h) = &self.handshake {
+                let winner = h.first(nodes);
+                if winner != 0 {
+                    return (winner, "sticky", info);
+                }
+            }
         }
         let Some(_) = scores[0] else {
             return (0, "server_health", info);
@@ -251,4 +261,125 @@ pub(super) fn view(
     let ordered: BTreeMap<_, _> = view.stats.iter().collect();
     view.id = digest(serde_json::to_vec(&(ordered, &view.sticky)).unwrap());
     view
+}
+
+// Legacy peers echo the offered relay on a new socket. They cannot follow a
+// replacement address in RequestRelay's ACK. During the initial handshake
+// stabilize the *winner*, never the admission result. All callers still check
+// the current first route. No raw endpoints, offers or session IDs on disk.
+const HANDSHAKE: Duration = Duration::from_secs(10);
+const MAX_HANDSHAKES: usize = 4096;
+#[derive(Default)]
+struct Windows {
+    entries: HashMap<String, (Instant, String)>,
+    expiry: VecDeque<(Instant, String)>,
+}
+
+impl Windows {
+    fn first(&mut self, at: Instant, key: String, offered: bool, nodes: &[&Member]) -> usize {
+        while let Some((start, _)) = self.expiry.front() {
+            if at.saturating_duration_since(*start) < HANDSHAKE {
+                break;
+            }
+            self.evict();
+        }
+        if let Some((_, id)) = self.entries.get(&key) {
+            return nodes.iter().position(|n| &n.id == id).unwrap_or(0);
+        }
+        if offered {
+            if self.entries.len() >= MAX_HANDSHAKES {
+                self.evict();
+            }
+            self.expiry.push_back((at, key.clone()));
+            self.entries.insert(key, (at, nodes[0].id.clone()));
+        }
+        0
+    }
+    fn evict(&mut self) {
+        if let Some((_, key)) = self.expiry.pop_front() {
+            self.entries.remove(&key);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Handshake {
+    scope: String,
+    offered: bool,
+}
+
+impl Handshake {
+    pub(super) fn new(
+        s: &Snapshot,
+        geo: &str,
+        config: u64,
+        ips: [IpAddr; 2],
+        req: RelayRequirement,
+        offered: bool,
+    ) -> Self {
+        let scope = digest(
+            serde_json::to_vec(&(
+                &s.center_id,
+                s.revision,
+                geo,
+                config,
+                ips.map(|ip| ip.to_canonical()),
+                transports(req),
+            ))
+            .unwrap(),
+        );
+        Self { scope, offered }
+    }
+    fn first(&self, nodes: &[&Member]) -> usize {
+        static WINDOWS: OnceLock<Mutex<Windows>> = OnceLock::new();
+        // Membership is the already filtered policy group. Do not extend the
+        // window on retries. A replaced or ineligible member changes the key.
+        let mut members: Vec<_> = nodes
+            .iter()
+            .map(|m| (&m.id, m.generation, &m.address))
+            .collect();
+        members.sort_unstable();
+        let key = digest(serde_json::to_vec(&(&self.scope, members)).unwrap());
+        let Ok(mut windows) = WINDOWS.get_or_init(Default::default).lock() else {
+            return 0;
+        };
+        windows.first(Instant::now(), key, self.offered, nodes)
+    }
+}
+
+#[cfg(test)]
+mod handshake_tests {
+    use super::*;
+    #[test]
+    fn reads_do_not_pin_or_extend_and_keys_are_bounded() {
+        let (s, _) = super::super::vectors::fixture();
+        let before = [&s.members[0], &s.members[1]];
+        let after = [before[1], before[0]];
+        let mut window = Windows::default();
+        let t = Instant::now();
+        window.first(t, "probe".into(), false, &before);
+        assert_eq!(window.first(t, "probe".into(), false, &after), 0);
+        assert!(window.entries.is_empty());
+        assert_eq!(window.first(t, "offer".into(), true, &before), 0);
+        assert_eq!(
+            window.first(
+                t + HANDSHAKE - Duration::from_millis(1),
+                "offer".into(),
+                true,
+                &after
+            ),
+            1
+        );
+        assert_eq!(
+            window.first(t + HANDSHAKE, "offer".into(), false, &after),
+            0
+        );
+        assert!(window.entries.is_empty());
+        for i in 0..=MAX_HANDSHAKES {
+            window.first(t + HANDSHAKE, i.to_string(), true, &before);
+        }
+        assert_eq!(window.entries.len(), MAX_HANDSHAKES);
+        assert_eq!(window.expiry.len(), MAX_HANDSHAKES);
+        assert!(!window.entries.contains_key("0"));
+    }
 }

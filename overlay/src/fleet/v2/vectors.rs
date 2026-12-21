@@ -140,7 +140,7 @@ fn shared_vectors() {
     assert!(failed.is_empty(), "{failed:?}");
 }
 
-fn fixture() -> (Snapshot, Config) {
+pub(super) fn fixture() -> (Snapshot, Config) {
     let value: Value = serde_json::from_str(include_str!("fleet-geo-v2.vectors.json")).unwrap();
     validation::parse(value["sync"].clone()).unwrap()
 }
@@ -250,4 +250,100 @@ fn cost_floor_fraction_stickiness_and_hard_exclusions() {
     v.stats.remove(&a.id);
     v.stats.insert(b.id.clone(), [sample(b, 1), sample(b, 1)]);
     assert_eq!(pick(&v), 0);
+}
+
+#[test]
+fn offered_health_rank_survives_only_the_same_live_eligible_pair() {
+    let (mut s, mut c) = fixture();
+    s.center_id = Uuid::new_v4().to_string();
+    s.members.truncate(2);
+    let [left, right] = [s.members[0].clone(), s.members[1].clone()];
+    c.policy.rules.clear();
+    c.sites.retain(|id, _| id == &left.id || id == &right.id);
+    let mut snap = crate::relay_observer::snapshot();
+    snap.fleet = Pool {
+        snapshot: Some(s),
+        v2: Some(c),
+        ..Pool::default()
+    };
+    let health = |snap: &mut RelayRuntimeSnapshot, a, b| {
+        for (m, latency) in [(&left, a), (&right, b)] {
+            let path = probe::PathState {
+                admission: true,
+                error: None,
+                latency,
+            };
+            snap.fleet.outcomes.insert(
+                m.address.clone(),
+                Status {
+                    observation: Some(Observation {
+                        at: Instant::now(),
+                        wall: now(),
+                        native: path,
+                        wss: Some(path),
+                    }),
+                    excluded: None,
+                },
+            );
+        }
+    };
+    let a = "192.0.2.5".parse().unwrap();
+    let b = "198.51.100.5".parse().unwrap();
+    let req = RelayRequirement::WebSocketOnly;
+    let check = |snap: &RelayRuntimeSnapshot| snap.routing_pool(a, b, req, false);
+    // Simulations and dispatch checks alone must never establish affinity.
+    health(&mut snap, 5, 180);
+    assert_eq!(check(&snap)[0], left.address);
+    health(&mut snap, 180, 5);
+    assert_eq!(check(&snap)[0], right.address);
+    health(&mut snap, 5, 180);
+    assert_eq!(
+        select(&snap, a, b, req, false, true).unwrap()[0],
+        left.address
+    );
+    health(&mut snap, 180, 5);
+    assert_eq!(
+        check(&snap)[0],
+        left.address,
+        "a pure latency change broke the pending offer"
+    );
+    assert_eq!(snap.routing_pool(b, a, req, false)[0], right.address);
+    assert_eq!(
+        snap.routing_pool(a, b, RelayRequirement::NativeOnly, false)[0],
+        right.address
+    );
+    assert!(!snap.routing_pool(a, b, req, true).contains(&left.address));
+    let mut changed = snap.clone();
+    changed.config_generation += 1;
+    assert_eq!(check(&changed)[0], right.address);
+    let mut changed = snap.clone();
+    changed.fleet.snapshot.as_mut().unwrap().revision += 1;
+    assert_eq!(check(&changed)[0], right.address);
+    let mut changed = snap.clone();
+    changed.fleet.snapshot.as_mut().unwrap().members[0].generation += 1;
+    assert_eq!(check(&changed)[0], right.address);
+    let mut changed = snap.clone();
+    changed
+        .fleet
+        .outcomes
+        .get_mut(&left.address)
+        .unwrap()
+        .observation
+        .as_mut()
+        .unwrap()
+        .wss
+        .as_mut()
+        .unwrap()
+        .admission = false;
+    assert_eq!(check(&changed), vec![right.address.clone()]);
+    for reason in ["fleet_unavailable", "fleet_checking", "fleet_lease_expired"] {
+        let mut changed = snap.clone();
+        changed
+            .fleet
+            .outcomes
+            .get_mut(&left.address)
+            .unwrap()
+            .excluded = Some(reason);
+        assert_eq!(check(&changed), vec![right.address.clone()]);
+    }
 }

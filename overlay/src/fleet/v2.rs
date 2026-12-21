@@ -592,7 +592,12 @@ fn resolve(
     let c = pool.v2.as_ref()?;
     let s = pool.snapshot.as_ref()?;
     let geo = snapshot.geo.geo_id();
-    let view = paths::view(s, c, facts, req, &geo);
+    let mut view = paths::view(s, c, facts, req, &geo);
+    if !browser {
+        view.handshake = ips.map(|pair| paths::Handshake::new(
+            s, &geo, snapshot.config_generation, pair, req, live,
+        ));
+    }
     let mut d = pool.decide(facts, ips, req, browser, &view);
     let x = &mut d.explanation;
     x["geo_snapshot_id"] = json!(geo);
