@@ -310,13 +310,25 @@ fn start_task() {
                 run_cycle(generation, config.clone()).await;
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(config.interval_seconds)) => {}
-                    _ = WAKE.notified() => {}
+                    _ = wait_for_reconfigure(generation) => {}
                 }
             } else {
-                WAKE.notified().await;
+                wait_for_reconfigure(generation).await;
             }
         }
     });
+}
+
+// notify_one can leave a permit for the generation we just probed (startup
+// or a coalesced reload). Only a newer configuration may skip the interval.
+// Keep the timer outside this loop so stale notifications never extend it.
+async fn wait_for_reconfigure(generation: u64) {
+    loop {
+        WAKE.notified().await;
+        if !matches!(STATE.read(), Ok(state) if state.generation == generation) {
+            return;
+        }
+    }
 }
 
 fn probe_due(state: &EndpointState, threshold: u32, interval: u64, now: u64) -> bool {
@@ -1031,6 +1043,62 @@ mod tests {
     };
 
     static HEALTH_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
+    #[test]
+    fn first_probe_is_not_counted_twice_and_reload_wakes_immediately() {
+        let _guard = HEALTH_TEST_LOCK.lock().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let saved = std::mem::take(&mut *STATE.write().unwrap());
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let relay = listener.local_addr().unwrap().to_string();
+            let config = RelayHealthConfig {
+                interval_seconds: 60,
+                failure_threshold: 2,
+                endpoints: vec![RelayEndpointConfig {
+                    relay: relay.clone(),
+                    url: format!("wss://{relay}/ws/relay"),
+                    telemetry_secret_file: None,
+                }],
+                ..Default::default()
+            };
+            // A closed TLS handshake counts as a failed probe. The initial
+            // notify_one is already pending when the new task first runs.
+            assert!(!STARTED.load(Ordering::SeqCst));
+            for _ in 0..2 {
+                reconfigure(true, &config).unwrap();
+                let (stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                    .await
+                    .expect("startup or reload missed")
+                    .unwrap();
+                drop(stream);
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while !runtime_snapshot(60).is_ready() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                        .await
+                        .is_err(),
+                    "same-generation wake caused a second immediate probe"
+                );
+                assert_eq!(
+                    STATE.read().unwrap().endpoints[&relay].consecutive_failures,
+                    1
+                );
+            }
+        });
+        drop(runtime);
+        STARTED.store(false, Ordering::SeqCst);
+        *STATE.write().unwrap() = saved;
+    }
+
 
     #[test]
     fn native_filter_is_unchanged() {
