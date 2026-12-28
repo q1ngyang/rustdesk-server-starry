@@ -18,6 +18,22 @@ done
 [[ "$CARGO_TARGET_DIR" == /* && ! -e "$2" && ! -L "$2" ]] || exit 1
 cmp "$root/overlay/Cargo.lock" "$replay/Cargo.lock"
 cmp "$root/PATCH_VERSION" "$replay/PATCH_VERSION"
+# For the offline handoff, normalize source locations at compile time.
+# Check the actual Cargo resolution before writing the generated version.
+if [[ -n "${STARRY_VENDOR_DIR:-}" ]]; then
+  [[ -z "${RUSTFLAGS:-}" && -z "${CARGO_ENCODED_RUSTFLAGS:-}" ]] || {
+    echo 'use an unmodified compiler flag environment for the offline handoff' >&2
+    exit 1
+  }
+  export CARGO_TARGET_DIR
+  CARGO_TARGET_DIR=$(realpath -m "$CARGO_TARGET_DIR")
+  vendor=$(realpath "$STARRY_VENDOR_DIR")
+  [[ -d "$vendor" && "$vendor" == "$base"/* ]] || exit 1
+  sysroot=$(cd "$replay" && rustc --print sysroot)
+  flags=$(cd "$replay" && cargo metadata --frozen --format-version=1 --filter-platform "$target" |
+    python3 -B "$root/scripts/amd64_paths.py" "$vendor" "$replay" "$CARGO_TARGET_DIR" "$sysroot")
+  export CARGO_ENCODED_RUSTFLAGS="$flags"
+fi
 # hbb_common writes src/version.rs into the disposable tree and watches
 # Cargo.toml. A shared Cargo cache may still consider build.rs fresh when
 # replaying a clean tree with the original timestamps. Re-run it explicitly.

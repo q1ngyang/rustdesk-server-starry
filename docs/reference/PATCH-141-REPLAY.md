@@ -11,6 +11,8 @@ bash scripts/build_amd64_dev.sh "$W/new" "$W/amd64-dev"
 (cd "$W/amd64-dev" && sha256sum -c SHA256SUMS)
 ```
 
+For a reproducible offline build, use the same compiler, target, linker and locked dependency bundle. Configure Cargo source replacement for the extracted vendor directory. Set `STARRY_VENDOR_DIR` to this directory on the development volume and unset `RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS` before running the command above. The script verifies Cargo's resolved sources and maps local paths to stable labels in the binaries. Repeat with fresh source, vendor and target directories and compare all four SHA-256 values. Omit the variable for a regular development build.
+
 ## Inputs
 
 From the unpacked group root, run the following checks. They verify local consistency including the failed call. The digest list is unsigned.

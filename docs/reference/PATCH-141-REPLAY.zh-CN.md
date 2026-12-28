@@ -11,6 +11,8 @@ bash scripts/build_amd64_dev.sh "$W/new" "$W/amd64-dev"
 (cd "$W/amd64-dev" && sha256sum -c SHA256SUMS)
 ```
 
+离线复建时固定编译器、目标、链接器和依赖包。先配置 Cargo 使用解包后的本地依赖目录，再把 `STARRY_VENDOR_DIR` 设为开发盘上的这份目录，并取消 `RUSTFLAGS` 和 `CARGO_ENCODED_RUSTFLAGS` 后执行上面的命令。脚本检查 Cargo 实际使用的源码，并在程序内将本机路径映射为固定名称。换全新的源码、依赖和目标目录再构建一次，逐一核对四项 SHA-256。普通开发构建可不设该变量。
+
 ## 固定输入
 
 解压同组归档，在包根目录执行下列检查。它们核对本地文件与观测，包括失败样本。摘要清单未签名。
