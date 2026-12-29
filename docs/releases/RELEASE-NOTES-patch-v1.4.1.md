@@ -46,6 +46,12 @@ Drain before changing workers. Supervision closes admission, checks sessions and
 
 C02 uses existing authenticated private WSS telemetry. HBBS requests `X-Starry-Static-Meter: 1`. Only static HBBR includes static_meter in its signed payload. Agent static_meter=1 indicates projection support. Check each relay. Key samples by instance UUID, full endpoint, process epoch and sequence. Time is Unix milliseconds. Compute separate deltas for bytes received by the forwarding loop and successfully written bytes. Summing both double-counts one-way delivery. Segment at restart and reject repeated sequences or decreases within an epoch. Managed, older, stale or failed paths have a null or missing meter. Kessoku storage, deduplication, history and billing periods still require testing.
 
+## Static Relay inventory and activation
+
+Validation, startup and reload check the entire `relay_servers` list. If a port or another entry is malformed, correct the indicated entry and preview the change again. Valid names stay configured even when temporarily unavailable. Compare the configured count in the acknowledgement with an inventory from the same generation. An older sample cannot confirm the current deployment.
+
+Reload preserves existing native availability. New, previously offline and re-added addresses require a successful native check before native assignment. WebSocket and mixed paths retain their own health, capacity and drain requirements.
+
 ## Upgrade and rollback
 
 Keep config/v4. Pause image updaters, drain individually, check sessions and pending confirmations, stop writes and preserve a consistent backup of configuration, databases, identities, certificates, node state, approvals and binary digests. Rehearse on copies. The deployer owns image replacement. approved_worker changes only the locally approved hbbr executable. Verify the observed worker version, new process and unchanged image identity. Avoid two competing update mechanisms.

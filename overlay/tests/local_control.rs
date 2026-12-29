@@ -35,6 +35,127 @@ impl Drop for TestEnvironment {
     }
 }
 
+async fn start_hbbs(port: u16, root: PathBuf) -> (TestEnvironment, SocketAddr) {
+    let config = root.join("config.yaml");
+    let token_file = root.join("local-control.token");
+    fs::write(&token_file, format!("{LOCAL_AUTH_TOKEN}\n")).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600)).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_hbbs"))
+        .arg("--port")
+        .arg(port.to_string())
+        .arg(format!("--starry-config={}", config.display()))
+        .env("TEST_HBBS", "no")
+        .env("RUST_LOG", "warn")
+        .env("STARRY_LOCAL_CONTROL_TOKEN_FILE", &token_file)
+        .current_dir(&root)
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let environment = TestEnvironment { child, root };
+    let address = SocketAddr::from(([127, 0, 0, 1], port - 1));
+    wait_until_listening(address).await;
+
+    (environment, address)
+}
+
+#[test]
+fn static_pool_preserves_inactive_entries_and_rejects_partial_updates() {
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let port = reserve_hbbs_ports();
+            let root = tempfile::tempdir().unwrap();
+            let config = root.path().join("config.yaml");
+            let live = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let existing = live.local_addr().unwrap().to_string();
+            let slot = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let delayed = slot.local_addr().unwrap();
+            drop(slot);
+            let document =
+                |other: &str| format!("version: 4\nrelay_servers: ['{existing}', '{other}']\n");
+            fs::write(&config, document(&delayed.to_string())).unwrap();
+            let (_environment, address) = start_hbbs(port, root.path().to_owned()).await;
+            let read = || {
+                request(
+                    address,
+                    json!({"request_id":"list","method":"relays","params":{}}),
+                    false,
+                )
+            };
+            let reload = || {
+                request(
+                    address,
+                    json!({"request_id":"reload","method":"runtime.reload","params":{}}),
+                    false,
+                )
+            };
+            let before = timeout(6000, async {
+                loop {
+                    let inventory = read().await;
+                    if inventory["result"]["relays"][0]["native"]["state"] == "online" {
+                        break inventory;
+                    }
+                    sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let first = &before["result"];
+            assert_eq!(first["config_generation"], 1);
+            assert_eq!(first["relays"][0]["id"], existing);
+            assert_eq!(first["relays"][1]["id"], delayed.to_string());
+            assert_eq!(first["relays"][1]["native"]["state"], "offline");
+
+            fs::write(&config, document("relay:2111x")).unwrap();
+            let rejected = reload().await;
+            assert_eq!(rejected["ok"], false);
+            assert!(rejected["error"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("relay_servers[1]"));
+            let retained = read().await;
+            assert_eq!(retained["result"]["config_generation"], 1);
+            assert_eq!(retained["result"]["relays"][1]["id"], delayed.to_string());
+
+            let candidate = format!(
+                "version: 4\nrelay_servers: ['{delayed}', '{existing}', 'late.invalid:21117']\n"
+            );
+            fs::write(&config, candidate).unwrap();
+            let reply = reload().await;
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["result"]["generation"], 2);
+            let visible = read().await;
+            let rows = &visible["result"]["relays"];
+            assert_eq!(rows.as_array().unwrap().len(), 3);
+            assert_eq!(rows[0]["native"]["state"], "offline");
+            assert_eq!(rows[1]["native"]["state"], "online");
+            assert_eq!(rows[2]["id"], "late.invalid:21117");
+            assert_eq!(rows[2]["native"]["state"], "offline");
+            assert_eq!(rows[2]["eligible_for"], json!([]));
+
+            let _available = StdTcpListener::bind(delayed).unwrap();
+            timeout(10000, async {
+                loop {
+                    let current = read().await;
+                    assert_eq!(current["result"]["config_generation"], 2);
+                    let rows = &current["result"]["relays"];
+                    assert_eq!(rows[1]["native"]["state"], "online");
+                    if rows[0]["native"]["state"] == "online" {
+                        assert_eq!(rows[0]["id"], delayed.to_string());
+                        break;
+                    }
+                    sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("late Relay did not return without another reload");
+        });
+}
+
 #[test]
 fn framed_loopback_control_is_structured_bounded_and_legacy_is_disabled() {
     Builder::new_current_thread()
@@ -57,25 +178,7 @@ fn framed_loopback_control_is_structured_bounded_and_legacy_is_disabled() {
                 format!("version: 3\nrelay_servers:\n  - {relay}\n"),
             )
             .unwrap();
-            let token_file = root.join("local-control.token");
-            fs::write(&token_file, format!("{LOCAL_AUTH_TOKEN}\n")).unwrap();
-            #[cfg(unix)]
-            fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600)).unwrap();
-            let child = Command::new(env!("CARGO_BIN_EXE_hbbs"))
-                .arg("--port")
-                .arg(port.to_string())
-                .arg(format!("--starry-config={}", config.display()))
-                .env("TEST_HBBS", "no")
-                .env("RUST_LOG", "warn")
-                .env("STARRY_LOCAL_CONTROL_TOKEN_FILE", &token_file)
-                .current_dir(&root)
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .unwrap();
-            let _environment = TestEnvironment { child, root };
-            let address = SocketAddr::from(([127, 0, 0, 1], port - 1));
-            wait_until_listening(address).await;
+            let (_environment, address) = start_hbbs(port, root).await;
 
             let capabilities = request(
                 address,

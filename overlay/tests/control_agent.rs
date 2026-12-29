@@ -855,6 +855,23 @@ fn control_agent_enforces_dual_auth_and_atomic_config_transactions() {
             assert_eq!(validation.status, 200);
             assert_eq!(validation.body["valid"], true);
 
+            let malformed = request_json(
+                agent_address,
+                allowed_client.clone(),
+                "POST",
+                "/control/v1/config:validate",
+                Some(&valid_token),
+                &[],
+                Some(json!({
+                    "document": "version: 4\nrelay_servers: ['relay:21117', 'typo:2111x']\n",
+                    "format": "yaml"
+                })),
+            )
+            .await;
+            assert_eq!(malformed.status, 200);
+            assert_eq!(malformed.body["valid"], false);
+            assert_eq!(malformed.body["diagnostics"][0]["pointer"], "/relay_servers");
+
             let invalid_validation = request_json(
                 agent_address,
                 allowed_client.clone(),

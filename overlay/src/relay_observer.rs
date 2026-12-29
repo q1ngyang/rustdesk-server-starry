@@ -363,18 +363,29 @@ fn bounded_quality_views(
         .collect()
 }
 
-pub(crate) fn update_configured(relays: &[String], generation: u64) {
-    if let Ok(mut pool) = POOL.write() {
-        pool.configured = relays.to_vec();
-        // The upstream HBBS Relay pool initially treats every configured Relay
-        // as usable, then replaces that list with the result of its periodic
-        // reachability probe.  Mirror that transition atomically so routing
-        // through this snapshot does not turn a freshly loaded (or single)
-        // Relay pool into an artificial outage.
-        pool.native_online = relays.to_vec();
-        pool.native_observed_at = Some(now());
-        pool.generation = generation;
-    }
+pub(crate) fn install_static_pool(
+    raw: &str,
+    generation: u64,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let relays = starry_config::static_relay_list(raw)?;
+    crate::fleet::check_static(&relays)?;
+    let mut pool = POOL.write().map_err(|_| "Relay pool unavailable")?;
+    // Preserve already confirmed members during unrelated reloads. An edit
+    // cannot turn an offline or newly added endpoint into an eligible Relay.
+    let retained: HashSet<_> = pool
+        .native_online
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let online: Vec<_> = relays
+        .iter()
+        .filter(|s| retained.contains(&s.to_ascii_lowercase()))
+        .cloned()
+        .collect();
+    pool.configured.clone_from(&relays);
+    pool.native_online.clone_from(&online);
+    pool.generation = generation;
+    Ok((relays, online))
 }
 
 pub(crate) fn update_native_online(relays: &[String]) {
@@ -734,9 +745,40 @@ mod tests {
     static TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
     #[test]
+    fn static_pool_reload_never_guesses_native_eligibility() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let addresses = ["kept", "offline", "removed"].map(String::from);
+        install_static_pool(&addresses.join(","), 0).unwrap();
+        update_native_online(&["kept".to_owned(), "removed".to_owned()]);
+        assert!(install_static_pool("kept,broken:2111x", 1).is_err());
+        assert_eq!(static_pool(), addresses);
+        assert_eq!(
+            snapshot().eligible_relays(RelayRequirement::NativeOnly),
+            ["kept", "removed"]
+        );
+        let next = ["new", "offline", "kept"].map(String::from);
+        install_static_pool(&next.join(","), 0).unwrap();
+        assert_eq!(static_pool(), next);
+        assert_eq!(
+            snapshot().eligible_relays(RelayRequirement::NativeOnly),
+            ["kept"]
+        );
+        update_native_online(&["new".to_owned(), "kept".to_owned()]);
+        assert_eq!(
+            snapshot().eligible_relays(RelayRequirement::NativeOnly),
+            ["new", "kept"]
+        );
+        install_static_pool("", 0).unwrap();
+        install_static_pool(&next.join(","), 0).unwrap();
+        assert!(snapshot()
+            .eligible_relays(RelayRequirement::NativeOnly)
+            .is_empty());
+    }
+
+    #[test]
     fn inventory_preserves_order_and_explains_native_exclusion() {
         let _guard = TEST_LOCK.lock().unwrap();
-        update_configured(&["relay-a".to_owned(), "relay-b".to_owned()], 0);
+        install_static_pool("relay-a,relay-b", 0).unwrap();
         update_native_online(&["relay-b".to_owned()]);
         let snapshot = snapshot();
         assert_eq!(snapshot.relays[0].configured_order, 0);

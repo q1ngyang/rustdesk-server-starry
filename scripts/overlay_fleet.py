@@ -142,12 +142,15 @@ def apply(root: Path) -> None:
     replace("Data::RelayServers(rs) => {", """Data::RelayServers(configured, rs) => {
                             if !Arc::ptr_eq(&configured,&self.relay_servers0) { continue; }""")
     replace("tx.send(Data::RelayServers(rs)).ok();","tx.send(Data::RelayServers(rs0,rs)).ok();")
+    # Include address resolution in each periodic check's budget. A delayed
+    # member cannot hold all completed results beyond the next check.
+    replace("""            if FramedStream::new(&host, None, CHECK_RELAY_TIMEOUT)
+                .await
+                .is_ok()
+            {""", """            let probe = FramedStream::new(&host, None, CHECK_RELAY_TIMEOUT);
+            if matches!(timeout(CHECK_RELAY_TIMEOUT, probe).await, Ok(Ok(_))) {""")
     replace("Data::RelayServers0(rs) => {", """Data::RelayServers0(rs) => {
-                            let Ok(_guard) = crate::fleet::TRANSACTION.try_lock() else {continue};
-                            if crate::fleet::check_static(&get_servers(&rs,"relay-servers")).is_err(){
-                                log::warn!("Refusing conflicting managed/static Relay ownership");
-                                continue;
-                            }""")
+                            let Ok(_guard) = crate::fleet::TRANSACTION.try_lock() else {continue};""")
     replace("if !websocket_signal::relay_ready() {","""if !websocket_signal::relay_ready() &&
                         (writer.browser || !crate::fleet::pool().wss_ready()) {""")
     replace("""            let mut relay_server = self.get_relay_server(""","""            let browser = websocket_signal::is_browser_route(route_addr).await ||

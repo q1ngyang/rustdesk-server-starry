@@ -157,6 +157,10 @@ them is not a complete WebSocket deployment.
 
 ## Configure Starry features
 
+### Configure static Relays
+
+Use one address per `relay_servers` item. A hostname or IPv4 address defaults to port 21117. Explicit ports are decimal integers from 1 to 65535. Use `relay.example.com:21117` or `[2001:db8::1]:21117` for an explicit port. Keep URLs and comma-separated lists out of individual entries. Fix any preview errors before applying. If the Relay is offline, confirm that HBBR has started and wait for it to become eligible before switching over.
+
 Edit the generated file on the host:
 
 ```sh

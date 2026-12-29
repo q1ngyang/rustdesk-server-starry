@@ -2196,19 +2196,20 @@ struct RelayApplyAck {
         "                        Data::RelayServers(rs) => { self.relay_servers = Arc::new(rs); }\n"
     )
     new_relay_data_arm = '''                        Data::RelayServers0(rs) => {
-                            self.parse_relay_servers(&rs);
-                            relay_observer::update_configured(
-                                self.relay_servers0.as_ref(),
-                                starry_config::runtime_state().generation,
-                            );
+                            let generation = starry_config::runtime_state().generation;
+                            if let Err(error) = self.install_static_pool(&rs, generation) {
+                                log::warn!("Relay update rejected: {}", error);
+                                continue;
+                            }
+                            timer_check_relay.reset_immediately();
                         }
                         Data::RelayServersApply { relay_servers, generation, ack } => {
                             let previous_relay_servers = self.relay_servers0.join(",");
-                            self.parse_relay_servers(&relay_servers);
-                            relay_observer::update_configured(
-                                self.relay_servers0.as_ref(),
-                                generation,
-                            );
+                            if let Err(error) = self.install_static_pool(&relay_servers, generation) {
+                                let _ = ack.send(Err(error));
+                                continue;
+                            }
+                            timer_check_relay.reset_immediately();
                             let detail = format!(
                                 "applied generation {generation} with {} configured Relay(s)",
                                 self.relay_servers0.len()
@@ -2231,34 +2232,9 @@ struct RelayApplyAck {
         replace_once(rendezvous, old_relay_data_arm, new_relay_data_arm)
 
     content = rendezvous.read_text(encoding="utf-8")
-    legacy_relay_servers0_arm = (
-        "                        Data::RelayServers0(rs) => { self.parse_relay_servers(&rs); }\n"
-    )
-    if legacy_relay_servers0_arm in content:
-        replace_once(
-            rendezvous,
-            legacy_relay_servers0_arm,
-            '''                        Data::RelayServers0(rs) => {
-                            self.parse_relay_servers(&rs);
-                            relay_observer::update_configured(
-                                self.relay_servers0.as_ref(),
-                                starry_config::runtime_state().generation,
-                            );
-                        }
-''',
-        )
-    content = rendezvous.read_text(encoding="utf-8")
-    if "relay_observer::update_configured(\n                                self.relay_servers0.as_ref(),\n                                generation," not in content:
-        replace_once(
-            rendezvous,
-            "                            self.parse_relay_servers(&relay_servers);\n",
-            "                            self.parse_relay_servers(&relay_servers);\n"
-            "                            relay_observer::update_configured(\n"
-            "                                self.relay_servers0.as_ref(),\n"
-            "                                generation,\n"
-            "                            );\n",
-        )
-    content = rendezvous.read_text(encoding="utf-8")
+    if "self.install_static_pool(&relay_servers, generation)" not in content:
+        raise RuntimeError("Reapply the static Relay overlay on a clean, pinned server checkout")
+
     legacy_native_arm = (
         "                        Data::RelayServers(rs) => { self.relay_servers = Arc::new(rs); }\n"
     )
@@ -2317,44 +2293,13 @@ struct RelayApplyAck {
 
     content = rendezvous.read_text(encoding="utf-8")
     if "Starry config startup:" not in content:
+        # Place a single anchor. The complete startup path is emitted below.
         replace_once(
             rendezvous,
             '        rs.parse_relay_servers(&get_arg("relay-servers"));\n',
-            '        let upstream_relay_servers = get_arg("relay-servers");\n'
-            '        let config_outcome = starry_config::initialize(&get_arg("starry-config"));\n'
-            '        log::info!("Starry config startup: {}", config_outcome.message);\n'
-            '        let relay_servers = config_outcome\n'
-            '            .relay_servers\n'
-            '            .as_deref()\n'
-            '            .unwrap_or(&upstream_relay_servers);\n'
-            '        rs.parse_relay_servers(relay_servers);\n'
-            '        let relay_generation = config_outcome\n'
-            '            .activation_ack\n'
-            '            .as_ref()\n'
-            '            .map(|ack| ack.generation)\n'
-            '            .unwrap_or_default();\n'
-            '        relay_observer::update_configured(rs.relay_servers0.as_ref(), relay_generation);\n'
-            '        let geo_startup = geo_relay::reload();\n'
-            '        log::info!("Geo relay startup: {}", geo_startup);\n'
-            '        let mmdb_startup = geo_relay::start_mmdb_updater();\n'
-            '        log::info!("{}", mmdb_startup);\n',
+            '        let upstream_relay_servers = get_arg("relay-servers");\n',
         )
-
-    content = rendezvous.read_text(encoding="utf-8")
-    if "relay_observer::update_configured(rs.relay_servers0.as_ref()" not in content:
-        replace_once(
-            rendezvous,
-            '        rs.parse_relay_servers(relay_servers);\n',
-            '        rs.parse_relay_servers(relay_servers);\n'
-            '        let relay_generation = config_outcome\n'
-            '            .activation_ack\n'
-            '            .as_ref()\n'
-            '            .map(|ack| ack.generation)\n'
-            '            .unwrap_or_default();\n'
-            '        relay_observer::update_configured(rs.relay_servers0.as_ref(), relay_generation);\n',
-        )
-
-    content = rendezvous.read_text(encoding="utf-8")
+        content = rendezvous.read_text(encoding="utf-8")
     startup_activation = '''        let upstream_relay_servers = get_arg("relay-servers");
         let config_outcome = starry_config::initialize(&get_arg("starry-config"));
         log::info!("Starry config startup: {}", config_outcome.message);
@@ -2396,8 +2341,9 @@ struct RelayApplyAck {
                 .relay_servers
                 .as_deref()
                 .unwrap_or(&upstream_relay_servers);
-            rs.parse_relay_servers(relay_servers);
-            relay_observer::update_configured(rs.relay_servers0.as_ref(), generation);
+            if let Err(error) = rs.install_static_pool(relay_servers, generation) {
+                bail!("Relay startup: {error}");
+            }
             let relay_ack = starry_config::SubsystemAck {
                 subsystem: "relay_pool".to_owned(),
                 accepted: true,
@@ -2446,8 +2392,9 @@ struct RelayApplyAck {
                 Err(err) => bail!("Connection authentication startup preparation failed: {err}"),
             };
             connection_auth::activate(disabled_auth);
-            rs.parse_relay_servers(&upstream_relay_servers);
-            relay_observer::update_configured(rs.relay_servers0.as_ref(), 0);
+            if let Err(error) = rs.install_static_pool(&upstream_relay_servers, 0) {
+                bail!("Relay startup: {error}");
+            }
             log::info!("Geo relay startup: {}", geo_relay::reload());
             log::info!(
                 "WebSocket Signal startup: {}",
@@ -2868,6 +2815,24 @@ struct RelayApplyAck {
             )
 
     content = rendezvous.read_text(encoding="utf-8")
+    if "fn install_static_pool(" not in content:
+        replace_once(
+            rendezvous,
+            '''    fn parse_relay_servers(&mut self, relay_servers: &str) {
+        let rs = get_servers(relay_servers, "relay-servers");
+        self.relay_servers0 = Arc::new(rs);
+        self.relay_servers = self.relay_servers0.clone();
+    }
+''',
+            '''    fn install_static_pool(&mut self, raw: &str, generation: u64) -> Result<(), String> {
+        let (configured, online) = relay_observer::install_static_pool(raw, generation)?;
+        self.relay_servers0 = Arc::new(configured);
+        self.relay_servers = Arc::new(online);
+        Ok(())
+    }
+''',
+        )
+
     old_geo_method = '''    fn get_relay_server(&self, pa: IpAddr, pb: IpAddr) -> String {
         if self.relay_servers.is_empty() {
             return "".to_owned();

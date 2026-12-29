@@ -1133,7 +1133,7 @@ fn validate(mut config: StarryConfig) -> Result<StarryConfig, String> {
         ));
     }
 
-    normalize_unique(&mut config.relay_servers, "relay_servers")?;
+    normalize_static_relays(&mut config.relay_servers)?;
     validate_secure_tcp(&config.secure_tcp)?;
     validate_mmdb(&mut config.mmdb)?;
     validate_geo(&mut config.geo, &config.relay_servers)?;
@@ -1146,6 +1146,62 @@ fn validate(mut config: StarryConfig) -> Result<StarryConfig, String> {
     )?;
     validate_fast_mode(&config)?;
     Ok(config)
+}
+
+// Configuration owns the complete list. Reachability belongs to the existing
+// asynchronous health checks, never to validation or a control acknowledgement.
+fn normalize_static_relays(values: &mut Vec<String>) -> Result<(), String> {
+    normalize_unique(values, "relay_servers")?;
+    for (i, relay) in values.iter().enumerate() {
+        if !valid_static_address(relay) {
+            return Err(format!(
+                "relay_servers[{i}] must be a host, host:port or [IPv6]:port (port 1..65535)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn valid_static_address(relay: &str) -> bool {
+    if relay.starts_with('[') {
+        return relay
+            .parse::<std::net::SocketAddrV6>()
+            .is_ok_and(|v| v.port() != 0);
+    }
+    let host = match relay.split_once(':') {
+        None => relay,
+        Some((host, port)) => {
+            if !port.bytes().all(|b| b.is_ascii_digit())
+                || !port.parse::<u16>().is_ok_and(|v| v > 0)
+            {
+                return false;
+            }
+            host
+        }
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.split('.').count() == 4 && host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return host.parse::<std::net::Ipv4Addr>().is_ok();
+    }
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        })
+}
+
+pub(crate) fn static_relay_list(raw: &str) -> Result<Vec<String>, String> {
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut relays = raw.split(',').map(str::to_owned).collect();
+    normalize_static_relays(&mut relays)?;
+    Ok(relays)
 }
 
 fn validate_fast_mode(config: &StarryConfig) -> Result<(), String> {
@@ -2012,6 +2068,71 @@ geo:
 "#;
         let err = parse_config(raw).unwrap_err();
         assert!(err.contains("absent from relay_servers"));
+    }
+
+    #[test]
+    fn static_pool_rejects_a_malformed_member_before_activation() {
+        for bad in [
+            "relay:2111x",
+            "relay:",
+            ":21117",
+            "relay:0",
+            "relay:65536",
+            "relay:+80",
+            "bad port",
+            "a,b",
+            "relay..test",
+            "://",
+            "wss://a:12",
+            "relay:1/2",
+            "relay:12?",
+            "[bad]:21117",
+            "[::1]:x",
+            "localhost:123:456",
+        ] {
+            let raw = format!("version: 4\nrelay_servers: ['center.s6.test:21117', '{bad}']\n");
+            let message = parse_config(&raw).expect_err(bad);
+            assert_eq!(diagnostic_pointer(&message), "/relay_servers");
+            assert!(message.contains("[1]"), "{message}");
+        }
+    }
+
+    #[test]
+    fn static_pool_keeps_late_hosts_and_optional_ports_in_declared_order() {
+        let hosts = [
+            "relay-kessoku-e2e.example.test:21117",
+            "relay_local",
+            "Relay-1",
+            "relay.test.",
+            "127.0.0.1:1",
+            "[2001:db8::1]:65535",
+        ];
+        for version in 1..=CONFIG_VERSION {
+            let raw = format!("version: {version}\nrelay_servers: {hosts:?}\n");
+            assert_eq!(parse_config(&raw).unwrap().relay_servers, hosts);
+        }
+    }
+
+    #[test]
+    fn static_pool_cli_and_yaml_agree_before_commit() {
+        assert!(static_relay_list("").unwrap().is_empty());
+        assert_eq!(
+            static_relay_list(" relay.local , [::1]:21117 ").unwrap(),
+            ["relay.local", "[::1]:21117"]
+        );
+        for value in [
+            "a,a",
+            "a,,b",
+            "a, :80",
+            "a,999.1.2.3",
+            "a,b:65536",
+            "a,b:xx",
+        ] {
+            assert!(static_relay_list(value).is_err(), "{value}");
+        }
+        let doc = parse_document(b"version: 4\nrelay_servers: [valid, 'relay:2111x']\n").unwrap();
+        let err = validate_config(doc).unwrap_err();
+        assert_eq!(err.errors[0].pointer, "/relay_servers");
     }
 
     #[test]
