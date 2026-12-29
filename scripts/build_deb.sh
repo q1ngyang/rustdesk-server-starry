@@ -64,7 +64,17 @@ fi
 
 repo_root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 build_root="$(mktemp -d)"
-trap 'rm -rf "$build_root"' EXIT INT TERM
+output_stage=
+cleanup() {
+    rm -rf -- "$build_root"
+    if [ -n "$output_stage" ]; then
+        rm -rf -- "$output_stage"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 package_root="$build_root/$package"
 mkdir -p "$package_root/DEBIAN" "$package_root/usr/bin" "$output_dir"
@@ -214,5 +224,13 @@ fi
 # reproducible.  dpkg-deb uses SOURCE_DATE_EPOCH for archive headers, while the
 # explicit tree normalization covers data/control tar members.
 find "$package_root" -exec touch -h -d '@0' {} +
+# dpkg-deb truncates its output before it writes the payload. Keep both the
+# first build and a replacement private until both archive members can be read.
+output_stage="$(mktemp -d -- "$output_dir/.starry-deb.XXXXXXXX")"
+filename="${package}_${version}_${architecture}.deb"
+pending="$output_stage/$filename"
 SOURCE_DATE_EPOCH=0 dpkg-deb --build --root-owner-group -Zgzip \
-    "$package_root" "$output_dir/${package}_${version}_${architecture}.deb"
+    "$package_root" "$pending"
+dpkg-deb --info "$pending" >/dev/null
+dpkg-deb --contents "$pending" >/dev/null
+mv -T -- "$pending" "$output_dir/$filename"

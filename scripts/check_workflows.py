@@ -105,11 +105,17 @@ def main() -> None:
         "[ -L \"$binary\" ]",
         "find \"$package_root\" -exec touch -h -d '@0' {} +",
         "SOURCE_DATE_EPOCH=0 dpkg-deb --build --root-owner-group -Zgzip",
+        'dpkg-deb --info "$pending"',
+        'dpkg-deb --contents "$pending"',
+        'mv -T -- "$pending" "$output_dir/$filename"',
     ):
         assert reproducible_control in deb_builder, (
             f"Debian package builder is missing reproducibility control: "
             f"{reproducible_control}"
         )
+    assert 'sh scripts/test_deb_build.sh "$ARCH" "$RELEASE_TAG" "$DEB_VERSION" input artifact' in build, (
+        "Debian builds must check interrupted first writes and replacements"
+    )
     dockerfile = (ROOT / "docker/Dockerfile").read_text(encoding="utf-8")
     assert (
         "FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
