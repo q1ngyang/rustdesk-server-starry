@@ -35,7 +35,7 @@ fn verify(mut input: Vec<u8>, reply: &[u8], key: &sign::PublicKey) -> Result<boo
     Ok(reply[64] == 1)
 }
 
-async fn exchange(id: &str, m: &Member, ws: bool) -> Result<bool, &'static str> {
+pub(super) async fn exchange(id: &str, m: &Member, ws: bool) -> Result<bool, &'static str> {
     let key = m.key().ok_or("PROOF_INVALID")?;
     let nonce = base64::encode(sodiumoxide::randombytes::randombytes(32));
     let path = if ws { "wss" } else { "native" };
@@ -110,6 +110,7 @@ pub(super) async fn run(c: &'static Center) {
         let id = s.center_id.as_str();
         stream::iter(s.members)
             .for_each_concurrent(32, |m| async move {
+                let started = Instant::now();
                 let (native, wss) = tokio::join!(probe(id, &m, false), async {
                     if m.wss_url.is_empty() {
                         None
@@ -125,22 +126,16 @@ pub(super) async fn run(c: &'static Center) {
                     .await;
                 }
                 if let Ok(mut live) = c.live.write() {
-                    if live
-                        .current()
-                        .and_then(|s| s.member(&m.id))
-                        .is_some_and(|active| m.same_identity(active))
-                    {
-                        live.health.insert(
-                            m.id,
-                            Observation {
-                                at: Instant::now(),
-                                wall: now(),
-                                native,
-                                wss,
-                            },
-                        );
-                        live.serial = live.serial.wrapping_add(1);
-                    }
+                    live.record_periodic(
+                        &m,
+                        started,
+                        Observation {
+                            at: Instant::now(),
+                            wall: now(),
+                            native,
+                            wss,
+                        },
+                    );
                 }
             })
             .await;

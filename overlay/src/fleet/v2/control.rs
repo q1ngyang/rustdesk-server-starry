@@ -259,13 +259,7 @@ fn process(method: &str, params: Value) -> Check<Value> {
             }
             let next = candidate.current.as_ref().unwrap();
             let ttl = next.expires().saturating_sub(now()).clamp(0, 90000) as u64;
-            let Live { health, data, .. } = &mut *l;
-            health.retain(|id, _| {
-                data.current
-                    .as_ref()
-                    .and_then(|s| s.member(id))
-                    .is_some_and(|m| next.member(id).is_some_and(|n| m.same_identity(n)))
-            });
+            l.retain_members(next);
             l.deadline = Some(Instant::now() + Duration::from_millis(ttl));
             l.serial = l.serial.wrapping_add(1);
             l.data = candidate;

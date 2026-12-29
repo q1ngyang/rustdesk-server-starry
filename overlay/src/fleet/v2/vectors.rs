@@ -291,8 +291,22 @@ fn offered_health_rank_survives_only_the_same_live_eligible_pair() {
     let b = "198.51.100.5".parse().unwrap();
     let req = RelayRequirement::WebSocketOnly;
     let check = |snap: &RelayRuntimeSnapshot| snap.routing_pool(a, b, req, false);
-    // Simulations and dispatch checks alone must never establish affinity.
+    // A candidate can be rejected for capacity. Preview must not record
+    // an offer or pin that tentative selection during the handshake.
     health(&mut snap, 5, 180);
+    let center = snap.fleet.snapshot.as_ref().unwrap().center_id.clone();
+    let count = || {
+        decisions(&center, &json!({})).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(), 0);
+    assert_eq!(
+        capacity::preview(&snap, a, b, req),
+        Some(left.address.clone())
+    );
+    assert_eq!(count(), 0, "preflight recorded an offer");
     assert_eq!(check(&snap)[0], left.address);
     health(&mut snap, 180, 5);
     assert_eq!(check(&snap)[0], right.address);
@@ -301,6 +315,7 @@ fn offered_health_rank_survives_only_the_same_live_eligible_pair() {
         select(&snap, a, b, req, false, true).unwrap()[0],
         left.address
     );
+    assert_eq!(count(), 1, "only the real offer should be visible");
     health(&mut snap, 180, 5);
     assert_eq!(
         check(&snap)[0],

@@ -35,12 +35,6 @@ def apply(root: Path) -> None:
     ) -> String {""","""        scope: Option<crate::offered_relays::Scope>,
         browser: bool,
     ) -> String {""")
-    replace("""                scope,
-            );
-            let force_websocket_relay""","""                scope,
-                websocket_signal::is_browser_route(route_addr).await || target_websocket.is_some_and(|s|s.browser),
-            );
-            let force_websocket_relay""")
     replace("""                                requirement,
                                 None,
                             );""","""                                requirement,
@@ -153,10 +147,31 @@ def apply(root: Path) -> None:
                             let Ok(_guard) = crate::fleet::TRANSACTION.try_lock() else {continue};""")
     replace("if !websocket_signal::relay_ready() {","""if !websocket_signal::relay_ready() &&
                         (writer.browser || !crate::fleet::pool().wss_ready()) {""")
-    replace("""            let mut relay_server = self.get_relay_server(""","""            let browser = websocket_signal::is_browser_route(route_addr).await ||
+    # The caller takes the RTC offer before choosing a relay. Pass only
+    # its presence so an unforced direct race never waits for a worker.
+    replace("""    async fn handle_punch_hole_request(
+        &mut self,""", """    async fn handle_punch_hole_request(
+        &mut self,
+        rtc_offer: bool,""")
+    replace(".handle_punch_hole_request(route_addr, effective_addr, ph, key, ws, websocket_target)",
+            ".handle_punch_hole_request(desktop_ws && !offer.is_empty(), route_addr, effective_addr, ph, key, ws, websocket_target)")
+    replace("""            let mut relay_server = self.get_relay_server(
+                effective_addr.ip(),
+                peer_effective_addr.ip(),
+                requirement,
+                scope,
+            );""", """            let browser = websocket_signal::is_browser_route(route_addr).await ||
                 target_websocket.is_some_and(|s|s.browser);
-            let mut relay_server = self.get_relay_server(""")
-    replace("                websocket_signal::is_browser_route(route_addr).await || target_websocket.is_some_and(|s|s.browser),", "                browser,")
+            let forced = ph.force_relay || ALWAYS_USE_RELAY.load(Ordering::SeqCst) || (peer_is_lan ^ is_lan);
+            let check = crate::fleet::capacity::needed(requirement, browser, forced, rtc_offer);
+            crate::fleet::capacity::review(check, effective_addr.ip(), peer_effective_addr.ip(), requirement).await;
+            let mut relay_server = self.get_relay_server(
+                effective_addr.ip(),
+                peer_effective_addr.ip(),
+                requirement,
+                scope,
+                browser,
+            );""")
     replace("""let relay_quality_offer = relay_quality::create_offer(
                 relay_quality_protocol,""","""let relay_quality_offer = relay_quality::create_offer(
                 if browser {0} else {relay_quality_protocol},""")

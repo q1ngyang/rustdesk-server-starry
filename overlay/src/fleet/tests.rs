@@ -114,7 +114,7 @@ fn both_clocks_and_fresh_path_proof_are_required() {
     assert_eq!(s.reason(Mixed), Some("fleet_unavailable"));
 }
 
-fn ready_pool() -> Pool {
+pub(super) fn ready_pool() -> Pool {
     let s = snapshot();
     let ok = probe::PathState {
         admission: true,

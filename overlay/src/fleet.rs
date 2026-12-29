@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+pub(crate) mod capacity;
 mod probe;
 #[cfg(test)]
 mod tests;
@@ -99,6 +100,7 @@ struct Live {
     data: Journal,
     deadline: Option<Instant>,
     health: HashMap<String, Observation>,
+    checks: HashMap<String, capacity::Checks>,
     serial: u64,
 }
 
@@ -416,13 +418,7 @@ pub(crate) async fn sync(request_id: String, params: Value) -> local_control::Re
         }
         let ttl = next.expires().saturating_sub(now()).clamp(0, 90_000) as u64;
         live.deadline = Some(Instant::now() + Duration::from_millis(ttl));
-        let Live { health, data, .. } = &mut *live;
-        health.retain(|id, _| {
-            data.current
-                .as_ref()
-                .and_then(|s| s.member(id))
-                .is_some_and(|m| next.member(id).is_some_and(|n| m.same_identity(n)))
-        });
+        live.retain_members(&next);
         live.data = candidate;
         live.serial = live.serial.wrapping_add(1);
         let mut probes = Vec::new();
@@ -452,6 +448,22 @@ fn relay_observer_pool() -> Vec<String> {
 }
 
 impl Live {
+    fn retain_members(&mut self, next: &Snapshot) {
+        let Live {
+            health,
+            checks,
+            data,
+            ..
+        } = self;
+        health.retain(|id, _| {
+            data.current
+                .as_ref()
+                .and_then(|s| s.member(id))
+                .is_some_and(|m| next.member(id).is_some_and(|n| m.same_identity(n)))
+        });
+        checks.retain(|id, _| health.contains_key(id));
+    }
+
     fn current(&self) -> Option<&Snapshot> {
         let s = self.data.current.as_ref()?;
         (self.deadline? > Instant::now() && s.expires() > now()).then_some(s)

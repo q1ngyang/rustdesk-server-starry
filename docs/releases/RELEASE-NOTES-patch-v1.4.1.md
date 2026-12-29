@@ -63,3 +63,9 @@ Disable diagnostics by removing its switch. Retire readers when disabling the st
 RustDesk 1.5.5 dials a RelayResponse during the initial punch. When a locally rejected route belongs to a bound WebRTC punch, HBBS now retires ICE and returns a PunchHoleResponse with a fixed reason and no address, key or SDP. Peer text cannot trigger this translation. Explicit RequestRelay refusals and legacy empty acknowledgements retain their wire format.
 
 After applying the overlay, run `cargo test --locked --offline --test websocket_signal fleet_retired_address_rejection_precedes_wss_close` for retired, unavailable and healthy routes, old acknowledgements and explicit retries. The historical empty address lacked the refusal field in logs. Error 115 alone cannot establish its cause.
+
+## First assignment after a managed relay fills up
+
+A session could be offered the last sampled route after both managed workers had filled their slots. For a new selection that already needs a relay, HBBS checks the selected worker again. Both native and WSS admission depend on the same session and bandwidth counters. An explicit closed response removes that worker from consideration and reruns the current policy, including any permitted static fallback. An older check completing late cannot reopen the worker. A new periodic observation is required.
+
+This check does not reserve a slot. HBBS checks the initial choice and at most one replacement within a shared 300 ms wait budget. Concurrent requests share work under a global concurrency limit and a per-worker rate limit. Timeouts, missing responses and exhausted budgets leave existing eligibility and expiry rules in force. A worker may still fill after confirmation. Simultaneous requests for the last slot and clients holding an explicit old address may need to reconnect. Keep spare capacity. Normal native direct attempts, unforced desktop WebRTC races and browser-only static routes do not wait for the extra check.
