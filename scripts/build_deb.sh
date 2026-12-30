@@ -83,6 +83,11 @@ doc="$package_root/usr/share/doc/$package"
 mkdir -p "$doc"
 install -m 0644 "$repo_root/LICENSE" "$doc/copyright"
 install -m 0644 "$repo_root/Starry-Cargo.txt" "$doc/Starry-Cargo.txt"
+# A minimal dpkg configuration may retain only copyright in this directory.
+{
+    printf '\n--- Starry-Cargo.txt ---\n\n'
+    cat "$doc/Starry-Cargo.txt"
+} >>"$doc/copyright"
 
 # Infer shared-library requirements from the actual staged ELF files. A static
 # musl build has no NEEDED entries; GNU builds must declare their minimum glibc

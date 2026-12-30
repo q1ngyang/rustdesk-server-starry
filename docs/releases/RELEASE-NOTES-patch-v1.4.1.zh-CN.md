@@ -76,4 +76,4 @@ HBBS、HBBR、工具和控制代理的安装包现在先写到目标目录内的
 
 ## 独立安装包的声明
 
-Linux 压缩包包含四个程序、LICENSE 和 Starry-Cargo.txt。单独下载程序时，请同时保留这两份声明。镜像内的两份文件位于 /usr/share/doc/rustdesk-server-starry/。各 Debian 包在各自的文档目录中提供 copyright 和 Starry-Cargo.txt。清单含锁文件中的可选工具与其他平台依赖。横线表示未找到文本。分发前仍需核实 hbb_common 和 default_net 的依据并完成源码交付。
+Linux 压缩包包含四个程序、LICENSE 和 Starry-Cargo.txt。单独下载程序时，请同时保留这两份声明。镜像内的两份文件位于 /usr/share/doc/rustdesk-server-starry/。各 Debian 包的 copyright 同时包含许可证和依赖声明。即使精简系统过滤单独的 Starry-Cargo.txt，仍可从该文件读取两份文本。清单含锁文件中的可选工具与其他平台依赖。横线表示未找到文本。分发前仍需核实 hbb_common 和 default_net 的依据并完成源码交付。

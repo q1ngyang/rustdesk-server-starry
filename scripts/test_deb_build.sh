@@ -61,7 +61,13 @@ for component in hbbs hbbr utils agent; do
     dpkg-deb --contents "$reference" >/dev/null
     dpkg-deb --extract "$reference" "$work/$component"
     doc="$work/$component/usr/share/doc/$package"
-    cmp "$repo_root/LICENSE" "$doc/copyright"
+    # Minimal Debian images can keep copyright as the only documentation file.
+    {
+        cat "$repo_root/LICENSE"
+        printf '\n--- Starry-Cargo.txt ---\n\n'
+        cat "$repo_root/Starry-Cargo.txt"
+    } >"$work/expected-copyright"
+    cmp "$work/expected-copyright" "$doc/copyright"
     cmp "$repo_root/Starry-Cargo.txt" "$doc/Starry-Cargo.txt"
     cp -- "$reference" "$work/rebuild/$file"
     for fault in limit corrupt; do
