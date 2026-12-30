@@ -117,6 +117,25 @@ def main() -> None:
         "Debian builds must check interrupted first writes and replacements"
     )
     dockerfile = (ROOT / "docker/Dockerfile").read_text(encoding="utf-8")
+    # Check the source input as well as both destinations. Rebuild the
+    # inventory from the new Cargo archives before changing these pins.
+    for path, digest in (
+        ("LICENSE", "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"),
+        ("overlay/Cargo.lock", "6c8fc919089fd8d842cc319849621d16f98ee4d23db8419c807d52880d19b9e4"),
+        ("Starry-Cargo.txt", "3374625e9700a4bb79dc94f6977be2351dec3a162d3ffcfbfa0bcf0d1d7ab829"),
+    ):
+        assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, (
+            f"review standalone distribution notices for {path}"
+        )
+    for step in (
+        "for notice in LICENSE Starry-Cargo.txt; do",
+        'install -m 0644 "$notice" "candidate/docker/$notice"',
+        'install -m 0644 "$notice" "candidate/release-assets/$notice"',
+    ):
+        assert build.count(step) == 1, f"missing notice staging step {step}"
+    assert "COPY --chmod=644 LICENSE Starry-Cargo.txt /usr/share/doc/rustdesk-server-starry/" in dockerfile, (
+        "standalone image must include the license and dependency notices"
+    )
     assert (
         "FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
         in dockerfile

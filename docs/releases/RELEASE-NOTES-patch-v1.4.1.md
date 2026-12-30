@@ -73,3 +73,7 @@ This check does not reserve a slot. HBBS checks the initial choice and at most o
 ## Interrupted Debian package builds
 
 The HBBS, HBBR, utility and control agent packages are now written to a temporary directory beside the destination. The builder checks the control and data archives before replacing the final file. If a write fails, discard any temporary files left by an unclean shutdown and retry the build. Check the release checksum before installing or replacing a package produced by an older builder.
+
+## Standalone notices
+
+Keep LICENSE and Starry-Cargo.txt alongside the four Linux binaries. The container carries both under /usr/share/doc/rustdesk-server-starry/. Each Debian package includes the license as copyright and the dependency texts as Starry-Cargo.txt in its own documentation directory. The inventory covers the lockfile, including optional tools and target-specific dependencies. A dash denotes a missing text. Review the terms for hbb_common and default_net and complete the source handoff before distribution.

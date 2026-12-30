@@ -12,6 +12,7 @@ version=$3
 input=$4
 packages=$5
 builder="$(dirname -- "$0")/build_deb.sh"
+repo_root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 129' HUP
@@ -58,6 +59,10 @@ for component in hbbs hbbr utils agent; do
     file="${package}_${version}_${arch}.deb"
     reference="$packages/$file"
     dpkg-deb --contents "$reference" >/dev/null
+    dpkg-deb --extract "$reference" "$work/$component"
+    doc="$work/$component/usr/share/doc/$package"
+    cmp "$repo_root/LICENSE" "$doc/copyright"
+    cmp "$repo_root/Starry-Cargo.txt" "$doc/Starry-Cargo.txt"
     cp -- "$reference" "$work/rebuild/$file"
     for fault in limit corrupt; do
         for phase in first rebuild; do

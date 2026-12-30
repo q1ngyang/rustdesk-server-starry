@@ -79,6 +79,10 @@ trap 'exit 143' TERM
 package_root="$build_root/$package"
 mkdir -p "$package_root/DEBIAN" "$package_root/usr/bin" "$output_dir"
 install -m 0755 "$binary" "$package_root/usr/bin/$installed_binary"
+doc="$package_root/usr/share/doc/$package"
+mkdir -p "$doc"
+install -m 0644 "$repo_root/LICENSE" "$doc/copyright"
+install -m 0644 "$repo_root/Starry-Cargo.txt" "$doc/Starry-Cargo.txt"
 
 # Infer shared-library requirements from the actual staged ELF files. A static
 # musl build has no NEEDED entries; GNU builds must declare their minimum glibc

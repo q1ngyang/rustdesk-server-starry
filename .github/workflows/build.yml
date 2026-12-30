@@ -760,6 +760,10 @@ jobs:
           set -euo pipefail
           mkdir -p candidate/docker/amd64 candidate/release-assets
           cp docker/Dockerfile candidate/docker/Dockerfile
+          for notice in LICENSE Starry-Cargo.txt; do
+            install -m 0644 "$notice" "candidate/docker/$notice"
+            install -m 0644 "$notice" "candidate/release-assets/$notice"
+          done
           for arch in amd64; do
             install -m 0755 "_artifacts/linux-${arch}/hbbs-${RELEASE_TAG}-linux-${arch}" \
               "candidate/docker/${arch}/hbbs"

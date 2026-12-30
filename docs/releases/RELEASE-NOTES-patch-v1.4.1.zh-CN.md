@@ -73,3 +73,7 @@ RustDesk 1.5.5 的首次打洞分支直接消费 RelayResponse 地址。HBBS 对
 ## Debian 打包中断
 
 HBBS、HBBR、工具和控制代理的安装包现在先写到目标目录内的临时子目录。控制信息和数据都能完整读回后，才替换最终文件。写入失败时保留原来的完整包，首次构建失败也不会留下同名残包。若整机异常退出，请核对并清理该次构建的临时文件再重试。使用旧脚本生成的包，在安装或覆盖前请先核对发行摘要。
+
+## 独立安装包的声明
+
+交付四个 Linux 程序时一并保留 LICENSE 和 Starry-Cargo.txt。镜像内的两份文件位于 /usr/share/doc/rustdesk-server-starry/。各 Debian 包在各自的文档目录中提供 copyright 和 Starry-Cargo.txt。清单含锁文件中的可选工具与其他平台依赖。横线表示未找到文本。分发前仍需核实 hbb_common 和 default_net 的依据并完成源码交付。
