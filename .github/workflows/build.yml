@@ -469,12 +469,6 @@ jobs:
             install -m 0755 "_upstream/target/${TARGET}/release/${binary}" \
               "artifact/${binary}-${RELEASE_TAG}-linux-${ARCH}"
           done
-          tar --sort=name --mtime='UTC 1970-01-01' \
-            --owner=0 --group=0 --numeric-owner \
-            -C "_upstream/target/${TARGET}/release" -cf - \
-            hbbs hbbr rustdesk-utils starry-control-agent \
-            | gzip -n > \
-              "artifact/rustdesk-server-starry-${RELEASE_TAG}-linux-${ARCH}.tar.gz"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -777,6 +771,14 @@ jobs:
               "candidate/docker/${arch}/starry-control-agent"
           done
           cp _artifacts/linux-amd64/* candidate/release-assets/
+          # Assemble the portable archive from the same staged files as the image.
+          tar --sort=name --mtime='UTC 1970-01-01' \
+            --owner=0 --group=0 --numeric-owner \
+            -C candidate/docker/amd64 -cf - \
+            hbbs hbbr rustdesk-utils starry-control-agent \
+            -C .. LICENSE Starry-Cargo.txt \
+            | gzip -n > \
+              "candidate/release-assets/rustdesk-server-starry-${RELEASE_TAG}-linux-amd64.tar.gz"
           cp _artifacts/deb/* candidate/release-assets/
           cp _artifacts/source-sbom/starry-source.spdx.json \
             candidate/release-assets/
@@ -832,9 +834,15 @@ jobs:
           test "$(find candidate/release-assets -maxdepth 1 -name '*.deb' | wc -l)" -eq 4
           test "$(find candidate/release-assets -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 2
           test "$(find candidate/release-assets -maxdepth 1 -name '*.zip' | wc -l)" -eq 0
+          linux_archive="candidate/release-assets/rustdesk-server-starry-${RELEASE_TAG}-linux-amd64.tar.gz"
+          test "$(tar -tzf "$linux_archive" | wc -l)" -eq 6
+          for notice in LICENSE Starry-Cargo.txt; do
+            tar -xOzf "$linux_archive" "$notice" | cmp - "$notice"
+          done
           for arch in amd64; do
             for binary in hbbs hbbr rustdesk-utils starry-control-agent; do
               test -x "candidate/docker/${arch}/${binary}"
+              tar -xOzf "$linux_archive" "$binary" | cmp - "candidate/docker/${arch}/${binary}"
             done
           done
           ! find candidate -type f \

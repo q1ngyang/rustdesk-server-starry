@@ -128,11 +128,16 @@ def main() -> None:
             f"review standalone distribution notices for {path}"
         )
     for step in (
-        "for notice in LICENSE Starry-Cargo.txt; do",
         'install -m 0644 "$notice" "candidate/docker/$notice"',
         'install -m 0644 "$notice" "candidate/release-assets/$notice"',
+        "-C .. LICENSE Starry-Cargo.txt",
+        'tar -xOzf "$linux_archive" "$notice" | cmp - "$notice"',
+        'tar -xOzf "$linux_archive" "$binary" | cmp - "candidate/docker/${arch}/${binary}"',
     ):
         assert build.count(step) == 1, f"missing notice staging step {step}"
+    assert build.count("for notice in LICENSE Starry-Cargo.txt; do") == 2, (
+        "stage and verify both standalone notices"
+    )
     assert "COPY --chmod=644 LICENSE Starry-Cargo.txt /usr/share/doc/rustdesk-server-starry/" in dockerfile, (
         "standalone image must include the license and dependency notices"
     )
