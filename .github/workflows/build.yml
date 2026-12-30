@@ -606,6 +606,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "docker/${ARCH}"
+          install -m 0644 LICENSE Starry-Cargo.txt docker/
           install -m 0755 "input/hbbs-${RELEASE_TAG}-linux-${ARCH}" "docker/${ARCH}/hbbs"
           install -m 0755 "input/hbbr-${RELEASE_TAG}-linux-${ARCH}" "docker/${ARCH}/hbbr"
           install -m 0755 "input/rustdesk-utils-${RELEASE_TAG}-linux-${ARCH}" \
@@ -632,6 +633,9 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          sha256sum LICENSE Starry-Cargo.txt | docker run --rm --platform "linux/${ARCH}" \
+            --interactive --user 65534:65534 --workdir /usr/share/doc/rustdesk-server-starry \
+            "starry-smoke:${ARCH}" sha256sum -c -
           docker run --rm --platform "linux/${ARCH}" "starry-smoke:${ARCH}" hbbs --help
           docker run --rm --platform "linux/${ARCH}" "starry-smoke:${ARCH}" hbbr --help
           docker run --rm --platform "linux/${ARCH}" "starry-smoke:${ARCH}" \

@@ -138,6 +138,23 @@ def main() -> None:
     assert build.count("for notice in LICENSE Starry-Cargo.txt; do") == 2, (
         "stage and verify both standalone notices"
     )
+    # The architecture smoke image and the published image use separate
+    # build contexts. Both must receive the project and dependency notices.
+    smoke = build.split("      - name: Prepare Docker context", 1)[1].split(
+        "      - name: Build the architecture image", 1
+    )[0]
+    assert "install -m 0644 LICENSE Starry-Cargo.txt docker/" in smoke, (
+        "smoke context must include both notices"
+    )
+    assert "sha256sum LICENSE Starry-Cargo.txt | docker run" in build and (
+        "--interactive --user 65534:65534 --workdir /usr/share/doc/rustdesk-server-starry" in build
+        and '"starry-smoke:${ARCH}" sha256sum -c -' in build
+    ), "the smoke image must verify both notices as a non-root user"
+    # BuildKit also applies COPY --chmod to directories created by the copy.
+    prefix = dockerfile.split("COPY --chmod=644 LICENSE", 1)[0]
+    assert "mkdir -p /usr/share/doc/rustdesk-server-starry" in prefix and (
+        "chmod 0755 /usr/share/doc /usr/share/doc/rustdesk-server-starry" in prefix
+    ), "create searchable notice directories before copying files"
     assert "COPY --chmod=644 LICENSE Starry-Cargo.txt /usr/share/doc/rustdesk-server-starry/" in dockerfile, (
         "standalone image must include the license and dependency notices"
     )

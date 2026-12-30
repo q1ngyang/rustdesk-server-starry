@@ -1,6 +1,9 @@
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
-RUN apk add --no-cache ca-certificates=20261020-r0
+# Create directories before COPY applies the notice files' 0644 mode.
+RUN apk add --no-cache ca-certificates=20261020-r0 \
+ && mkdir -p /usr/share/doc/rustdesk-server-starry \
+ && chmod 0755 /usr/share/doc /usr/share/doc/rustdesk-server-starry
 
 COPY --chmod=644 LICENSE Starry-Cargo.txt /usr/share/doc/rustdesk-server-starry/
 
