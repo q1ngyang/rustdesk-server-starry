@@ -812,6 +812,9 @@ impl Reporter {
             immediate = true;
         }
         self.v2 = agreed;
+        if active && !supervising() {
+            final_meter::confirmed_active();
+        }
         Ok(immediate)
     }
 

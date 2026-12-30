@@ -180,6 +180,12 @@ class Centre(http.server.BaseHTTPRequestHandler):
             h.latest = payload
         if getattr(h, "closing", None) is not None:
             h.closing.append(payload)
+            if payload.get("sample") == {"online": False}:
+                response["lease_seconds"] = 0
+            if payload.get("sample") == {"online": False} and getattr(h, "lose_withdrawal", False):
+                h.lose_withdrawal = False
+                self.close_connection = True
+                return
             if payload.get("draining") and h.drop_final:
                 h.drop_final = False
                 self.close_connection = True
@@ -491,6 +497,40 @@ def recovery(binary, path, h, env):
     print("Fleet recovery passed: fresh key, same code, empty code, monotonic restart, immediate 403 closure")
 
 
+def idle_withdrawal(binary, path, h, env):
+    """An idle, external-image worker must withdraw without manufacturing traffic."""
+    env["STARRY_FLEET_UPGRADE_BACKEND"] = "external_image"
+    h.lease = 90
+    h.closing = []
+    h.drop_final = False
+    for lost in (False, True, False):
+        base = h.counter
+        h.lose_withdrawal = lost
+        proc = subprocess.Popen([binary, "--port", str(h.port)], env=env, cwd=path,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        try:
+            wait_for(lambda: getattr(h, "active_generation", None) == h.generation
+                     and h.latest.get("counter", 0) > base
+                     and h.latest.get("sample", {}).get("online"))
+            time.sleep(.2)
+            assert proc.poll() is None and not h.latest.get("draining")
+            before = h.counter
+            proc.terminate()
+            assert proc.wait(6) == 0
+            new = [v for v in h.closing if v["counter"] > before]
+            assert new and new[-1]["sample"] == {"online": False}, "idle process exited without withdrawal"
+            assert len([v for v in new if not v["sample"]["online"]]) == 1
+            assert set(new[-1]) == {"center_id", "node_id", "generation", "public_key",
+                                    "counter", "timestamp", "version", "sample"}
+            assert not h.lose_withdrawal and not h.accepted and not h.final_requests
+            assert not list((path / ".starry-fleet").glob("*closing.json"))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    print("PASS idle signed withdrawal, lost response, no outbox and fresh online reports")
+
+
 def closing_sample(binary, path, h, env):
     """A lost final reply must not reorder or duplicate consumption."""
     h.closing = []
@@ -630,6 +670,9 @@ def run(binary, path, h):
     if "--final" in sys.argv:
         env.update(STARRY_FLEET_FINAL_METER="1")
         h.final=True
+    if "--withdraw" in sys.argv:
+        idle_withdrawal(binary, path, h, env)
+        return
     if "--closing" in sys.argv:
         closing_sample(binary, path, h, env)
         return
