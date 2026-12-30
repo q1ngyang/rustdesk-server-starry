@@ -20,10 +20,30 @@ PINNED_CROSS_IMAGE = re.compile(
 )
 
 
+def check_tar_recipes(build: str) -> None:
+    """Keep source, binary and example archive modes stable across checkout umasks."""
+    commands = re.findall(r"^\s*tar ((?:--exclude=\.git )?--sort=name .*?)\| gzip -n ", build, re.MULTILINE | re.DOTALL)
+    assert len(commands) == 3, "expected patched source, native CLI and example archives"
+    for command, root in zip(commands, ("_upstream", "candidate/docker/amd64", "examples")):
+        parts = command.replace("\\\n", " ").split()
+        required = [
+            "--sort=name", "--format=gnu", "--mtime=@0", "--mode=u=rwX,go=rX",
+            "--owner=0", "--group=0", "--numeric-owner",
+        ]
+        if root == "_upstream":
+            required.insert(0, "--exclude=.git")
+        assert parts[:len(required)] == required, f"{root} must normalize archive metadata"
+        tail = parts[len(required):]
+        assert root in tail and not any(item.startswith("--") for item in tail), (
+            f"unexpected tar options in the {root} recipe"
+        )
+
+
 def main() -> None:
     paths = sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml"))
     assert paths, "no GitHub Actions workflows found"
     build = (WORKFLOWS / "build.yml").read_text(encoding="utf-8")
+    check_tar_recipes(build)
     match = TOOLCHAIN.search(build)
     assert match, "build workflow must pin RUST_TOOLCHAIN to X.Y.Z"
     toolchain_version = match.group(1)
