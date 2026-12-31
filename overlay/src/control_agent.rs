@@ -264,6 +264,8 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<(), String> {
         rate: Mutex::new(HashMap::new()),
     });
     let instance_id = state.instance_id.clone();
+    #[cfg(unix)]
+    let transactions = Arc::clone(&state.transactions);
     let app = router(state);
     let listener = TcpListener::bind(config.listen)
         .await
@@ -281,19 +283,24 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<(), String> {
         use hbb_common::tokio::signal::unix::{signal, SignalKind};
         signal(SignalKind::terminate()).map_err(|err| format!("SIGTERM listener: {err}"))?
     };
+    // Service supervisors capture stderr even without an installed logger.
+    // Lifecycle markers contain no addresses, identities or request fields.
+    let _ = writeln!(std::io::stderr(), "Starry Control Agent ready");
     loop {
         #[cfg(unix)]
         let accepted = hbb_common::tokio::select! {
             biased;
             _ = terminate.recv() => {
-                // Stop accepting first. Each in-flight request holds a permit until
-                // its response is complete, including durable config operations.
+                // Apply and rollback return 202 before activation. First close
+                // admission, then let those transactions finish their audit.
+                // The same deadline covers both phases.
                 drop(listener);
-                let _all = timeout(
-                    Duration::from_secs(25),
-                    permits.acquire_many(MAX_CONNECTIONS as u32),
-                ).await.map_err(|_| "Agent shutdown timed out with pending requests")?
-                    .map_err(|_| "Agent request semaphore closed")?;
+                timeout(Duration::from_secs(25), async {
+                    let _all = permits.acquire_many(MAX_CONNECTIONS as u32)
+                        .await.map_err(|_| "Agent request semaphore closed")?;
+                    transactions.wait_until_idle().await
+                }).await.map_err(|_| "Agent shutdown timed out with pending work")??;
+                let _ = writeln!(std::io::stderr(), "Starry Control Agent drained");
                 return Ok(());
             }
             result = listener.accept() => result,

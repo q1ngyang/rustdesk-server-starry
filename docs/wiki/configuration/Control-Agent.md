@@ -272,9 +272,22 @@ budget. Pending/running/manual-intervention records are never pruned
 automatically; a full protected store fails closed until an operator
 reconciles it.
 
-Rollback is a new audited transaction selected from `/config/history`; it
-does not erase history. `restart_required` plans are not applied and the Agent
-never invokes Docker or systemd.
+Each rollback creates a new audited transaction. The Agent keeps configuration
+history separately, up to 100 revisions or 128 MiB. When a write exceeds either
+limit it prunes the oldest entries first. It protects the newest two entries,
+the newest match for the active file, and the most recent distinct alternative
+when available. Multiple revisions can contain identical bytes. Refresh
+`/config/history` before choosing a target because older IDs can expire.
+Keep a separate backup for long-term recovery.
+
+On Unix, SIGTERM stops admission and waits for accepted work to finish. HTTP
+202 reports acceptance of an apply or rollback. Request draining and transaction
+completion share one 25-second deadline. Stop management writes first, keep
+HBBS running until the Agent exits, and reconcile any unresolved operations
+after a timeout or forced exit. The Agent writes `Starry Control Agent ready`
+at startup and `Starry Control Agent drained` on graceful shutdown to stderr
+without instance names, addresses, or request details. The Agent never applies
+`restart_required` plans or invokes Docker or systemd.
 
 ## Recovery runbook
 

@@ -141,6 +141,14 @@ pub(super) struct Revision {
     pub result: String,
 }
 
+impl Revision {
+    fn chronological(&self, other: &Self) -> std::cmp::Ordering {
+        self.created_at
+            .cmp(&other.created_at)
+            .then_with(|| self.id.cmp(&other.id))
+    }
+}
+
 #[derive(Clone)]
 struct PlanRecord {
     id: String,
@@ -286,6 +294,8 @@ pub(super) struct ConfigTransactions {
     state: Mutex<StoreState>,
     admission: Mutex<()>,
     active_operation: Mutex<Option<String>>,
+    #[cfg(unix)]
+    idle: hbb_common::tokio::sync::Notify,
 }
 
 struct TransactionWork {
@@ -436,6 +446,8 @@ impl ConfigTransactions {
             }),
             admission: Mutex::new(()),
             active_operation: Mutex::new(None),
+            #[cfg(unix)]
+            idle: hbb_common::tokio::sync::Notify::new(),
         });
         manager
             .prune_durable_records()
@@ -810,7 +822,7 @@ impl ConfigTransactions {
             .values()
             .cloned()
             .collect();
-        revisions.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+        revisions.sort_by(|left, right| right.chronological(left));
         Ok(revisions)
     }
 
@@ -1184,10 +1196,29 @@ impl ConfigTransactions {
         Ok(lock)
     }
 
+    /// Called by the sole shutdown waiter after admissions have stopped.
+    /// notify_one retains a permit even if completion precedes the await.
+    #[cfg(unix)]
+    pub(super) async fn wait_until_idle(&self) -> Result<(), String> {
+        loop {
+            if self
+                .active_operation
+                .lock()
+                .map_err(|_| "Agent transaction state is unavailable".to_owned())?
+                .is_none()
+            {
+                return Ok(());
+            }
+            self.idle.notified().await;
+        }
+    }
+
     fn release_operation(&self, id: &str) {
         if let Ok(mut active) = self.active_operation.lock() {
             if active.as_deref() == Some(id) {
                 *active = None;
+                #[cfg(unix)]
+                self.idle.notify_one();
             }
         }
     }
@@ -1849,11 +1880,17 @@ impl ConfigTransactions {
             .lock()
             .map_err(|_| "revision state is unavailable".to_owned())?;
         let mut ordered: Vec<Revision> = state.revisions.values().cloned().collect();
-        ordered.sort_by(|left, right| left.created_at.cmp(&right.created_at));
-        let protected_recent: Vec<String> = ordered
-            .iter()
-            .rev()
+        ordered.sort_by(Revision::chronological);
+        // An ETag identifies bytes, not one revision. Repeated rollbacks may
+        // share it. Pin only one matching revision and a distinct fallback
+        // as well as the two newest records, including after a restart.
+        let newest = ordered.iter().rev();
+        let active = newest.clone().find(|r| r.after_etag == current_etag);
+        let fallback = newest.clone().find(|r| r.after_etag != current_etag);
+        let protected: Vec<String> = newest
             .take(2)
+            .chain(active)
+            .chain(fallback)
             .map(|revision| revision.id.clone())
             .collect();
         let size = |revision: &Revision| -> u64 {
@@ -1872,9 +1909,7 @@ impl ConfigTransactions {
             if total_count <= MAX_REVISIONS && total_bytes <= MAX_REVISION_BYTES {
                 break;
             }
-            if protected_recent.iter().any(|id| id == &revision.id)
-                || revision.after_etag == current_etag
-            {
+            if protected.contains(&revision.id) {
                 continue;
             }
             let revision_bytes = size(&revision);
@@ -3179,6 +3214,149 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn retain_test_revision(
+        manager: &ConfigTransactions,
+        document: &[u8],
+        timestamp: &str,
+        generation: u64,
+    ) -> String {
+        let id = new_id();
+        let etag = strong_etag(document);
+        let revision = Revision {
+            id: id.clone(),
+            generation,
+            before_etag: etag.clone(),
+            after_etag: etag,
+            candidate_digest: validate_candidate(document).unwrap().source_digest,
+            actor: "test".to_owned(),
+            comment: String::new(),
+            created_at: timestamp.to_owned(),
+            result: "succeeded".to_owned(),
+        };
+        manager.persist_revision(&revision, document).unwrap();
+        id
+    }
+
+    #[test]
+    fn repeated_current_revision_respects_history_limit_and_keeps_rollback() {
+        let root = TestDirectory::new("equivalent-revisions");
+        let config = root.0.join("config.yaml");
+        let history = root.0.join("history");
+        let active = b"version: 1\nrelay_servers: [relay-a]\n";
+        let fallback = b"version: 1\nrelay_servers: [relay-b]\n";
+        fs::write(&config, active).unwrap();
+        let open =
+            || ConfigTransactions::open(new_id(), config.clone(), history.clone(), 1024).unwrap();
+        let manager = open();
+        let start = Utc::now() - ChronoDuration::days(1);
+        let old = retain_test_revision(&manager, fallback, &start.to_rfc3339(), 1);
+        let mut ids = Vec::new();
+        for index in 0..(MAX_REVISIONS + 5) {
+            let stamp = (start + ChronoDuration::seconds(index as i64 + 1)).to_rfc3339();
+            ids.push(retain_test_revision(
+                &manager,
+                active,
+                &stamp,
+                index as u64 + 2,
+            ));
+            manager.prune_revisions(&strong_etag(active)).unwrap();
+        }
+        let verify = |manager: &ConfigTransactions| {
+            let revisions = manager.history().unwrap();
+            assert_eq!(revisions.len(), MAX_REVISIONS);
+            assert_eq!(revisions[0].id, *ids.last().unwrap());
+            assert_eq!(revisions[1].id, ids[ids.len() - 2]);
+            assert_eq!(revisions.last().unwrap().id, old);
+            assert_eq!(
+                fs::read_dir(manager.revisions_dir()).unwrap().count(),
+                2 * MAX_REVISIONS
+            );
+            for revision in revisions {
+                let document = fs::read(
+                    manager
+                        .revisions_dir()
+                        .join(format!("{}.yaml", revision.id)),
+                )
+                .unwrap();
+                assert_eq!(strong_etag(&document), revision.after_etag);
+                assert_eq!(
+                    validate_candidate(&document).unwrap().source_digest,
+                    revision.candidate_digest
+                );
+            }
+            assert_eq!(manager.read_config().unwrap(), active);
+        };
+        verify(&manager);
+        drop(manager);
+        verify(&open());
+    }
+
+    #[test]
+    fn startup_prunes_duplicate_matches_but_keeps_the_latest_match_and_two_newer_revisions() {
+        let root = TestDirectory::new("old-current");
+        let config = root.0.join("config.yaml");
+        let history = root.0.join("history");
+        let active = b"version: 1\n";
+        fs::write(&config, active).unwrap();
+        let open =
+            || ConfigTransactions::open(new_id(), config.clone(), history.clone(), 1024).unwrap();
+        let manager = open();
+        let start = Utc::now() - ChronoDuration::days(1);
+        let mut ids = vec![];
+        for index in 0..(MAX_REVISIONS + 4) {
+            let document: &[u8] = if index < 2 {
+                active
+            } else {
+                b"version: 1\nrelay_servers: [relay-b]\n"
+            };
+            let stamp = (start + ChronoDuration::seconds(index as i64)).to_rfc3339();
+            ids.push(retain_test_revision(
+                &manager,
+                document,
+                &stamp,
+                index as u64 + 1,
+            ));
+        }
+        drop(manager);
+        let reopened = open();
+        let revisions = reopened.history().unwrap();
+        assert_eq!(revisions.len(), MAX_REVISIONS);
+        assert_eq!(revisions.last().unwrap().id, ids[1]);
+        assert_eq!(revisions[0].id, *ids.last().unwrap());
+        assert_eq!(revisions[1].id, ids[ids.len() - 2]);
+        assert_eq!(reopened.read_config().unwrap(), active);
+    }
+
+    #[test]
+    fn identical_timestamps_use_one_order_for_retention_and_history() {
+        let root = TestDirectory::new("same-timestamp");
+        let config = root.0.join("config.yaml");
+        let history = root.0.join("history");
+        let active = b"version: 1\n";
+        fs::write(&config, active).unwrap();
+        let open =
+            || ConfigTransactions::open(new_id(), config.clone(), history.clone(), 1024).unwrap();
+        let manager = open();
+        let stamp = now();
+        let mut ids: Vec<_> = (1..=MAX_REVISIONS + 2)
+            .map(|generation| retain_test_revision(&manager, active, &stamp, generation as u64))
+            .collect();
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        ids.truncate(MAX_REVISIONS);
+        manager.prune_revisions(&strong_etag(active)).unwrap();
+        let retained = |manager: &ConfigTransactions| {
+            manager
+                .history()
+                .unwrap()
+                .into_iter()
+                .map(|revision| revision.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(retained(&manager), ids);
+        drop(manager);
+        assert_eq!(retained(&open()), ids);
+    }
+
     #[test]
     fn expired_terminal_transaction_state_is_pruned_on_open() {
         use std::os::unix::fs::PermissionsExt;

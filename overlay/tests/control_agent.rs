@@ -86,6 +86,7 @@ struct HttpResponse {
 
 async fn start_control_pair(
     access_enabled: bool,
+    post_write_delay_ms: Option<u64>,
 ) -> (
     Environment,
     u16,
@@ -159,12 +160,19 @@ async fn start_control_pair(
         .spawn()
         .unwrap();
     wait_until_listening(SocketAddr::from(([127, 0, 0, 1], hbbs_port - 1))).await;
-    let agent = Command::new(env!("CARGO_BIN_EXE_starry-control-agent"))
+    let mut agent = Command::new(env!("CARGO_BIN_EXE_starry-control-agent"));
+    let stderr = if let Some(delay) = post_write_delay_ms {
+        agent.env("STARRY_TEST_POST_WRITE_DELAY_MS", delay.to_string());
+        Stdio::from(fs::File::create(root.join("lifecycle.log")).unwrap())
+    } else {
+        Stdio::inherit()
+    };
+    let agent = agent
         .arg(root.join("agent.yaml"))
         .env("RUST_LOG", "warn")
         .current_dir(&root)
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
+        .stderr(stderr)
         .spawn()
         .unwrap();
     let environment = Environment {
@@ -203,7 +211,7 @@ fn ordinary_peer_reports_survive_restart_without_bypassing_activation_or_starvin
                 },
                 udp::FramedSocket,
             };
-            let (mut env, port, address, instance, identity, secret) = start_control_pair(true).await;
+            let (mut env, port, address, instance, identity, secret) = start_control_pair(true, None).await;
             let client = client_config(
                 &identity.ca_der,
                 Some((&identity.client_der, &identity.client_key)),
@@ -470,7 +478,7 @@ fn control_agent_enforces_dual_auth_and_atomic_config_transactions() {
         .unwrap()
         .block_on(async {
             let (_environment, hbbs_port, agent_address, instance_id, identity, service_secret) =
-                start_control_pair(false).await;
+                start_control_pair(false, None).await;
             let agent_port = agent_address.port();
             let root = _environment.root.clone();
             let allowed_client = client_config(
@@ -1365,6 +1373,98 @@ fn control_agent_enforces_dual_auth_and_atomic_config_transactions() {
         });
 }
 
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn graceful_shutdown_waits_for_accepted_config_operation() {
+    let _guard = CONTROL_AGENT_TEST_LOCK.lock().unwrap();
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for rollback in [false, true] {
+            let (mut environment, _, agent_address, instance_id, identity, service_secret) =
+                start_control_pair(false, Some(1500)).await;
+            let root = environment.root.clone();
+            let client = client_config(
+                &identity.ca_der,
+                Some((&identity.client_der, &identity.client_key)),
+            );
+            let token = service_token(
+                &service_secret, &instance_id, CLIENT_URI, ALL_SCOPES, TokenTime::Active, None,
+            );
+            let initial = request_json(
+                agent_address, client.clone(), "GET", "/control/v1/config",
+                Some(&token), &[], None,
+            ).await;
+            let etag = initial.headers.get("etag").unwrap();
+            let plan = request_json(
+                agent_address, client.clone(), "POST", "/control/v1/config:plan",
+                Some(&token), &[("If-Match", etag.as_str())],
+                Some(config_candidate(CONFIG_B)),
+            ).await;
+            assert_eq!(plan.status, 200);
+            let apply = request_json(
+                agent_address, client.clone(), "POST", "/control/v1/config:apply", Some(&token),
+                &[("If-Match", etag.as_str()), ("Idempotency-Key", "graceful-shutdown-0001")],
+                Some(json!({
+                    "plan_id": plan.body["plan_id"],
+                    "candidate_digest": plan.body["candidate_digest"],
+                    "comment": "test orderly shutdown during activation"
+                })),
+            ).await;
+            assert_eq!(apply.status, 202);
+            let (operation, expected, digest) = if rollback {
+                let applied = wait_for_operation(agent_address, client.clone(), &token, apply.body["id"].as_str().unwrap()).await;
+                assert_eq!(applied["state"], "succeeded");
+                let history = request_json(agent_address, client.clone(), "GET", "/control/v1/config/history", Some(&token), &[], None).await;
+                assert_eq!(history.status, 200);
+                let rows = history.body["revisions"].as_array().unwrap();
+                let baseline = rows.iter().find(|r|r["result"]=="baseline").unwrap();
+                let undo = request_json(agent_address, client, "POST", "/control/v1/config:rollback", Some(&token),
+                    &[("If-Match",rows[0]["after_etag"].as_str().unwrap()), ("Idempotency-Key","graceful-shutdown-0002")],
+                    Some(json!({"revision_id":baseline["id"],"comment":"test orderly shutdown during rollback"}))).await;
+                assert_eq!(undo.status, 202);
+                (undo, CONFIG_A, baseline["candidate_digest"].clone())
+            } else {
+                (apply, CONFIG_B, plan.body["candidate_digest"].clone())
+            };
+            let op = operation.body["id"].as_str().unwrap();
+            let read_record = |dir: &str, id: &str| -> Value {
+                let path = root.join("history").join(dir).join(format!("{id}.json"));
+                serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+            };
+            // The HTTP request is over. Stop only this child, after replacement
+            // but before the real HBBS activation and final audit update.
+            wait_for_file_bytes(&root.join("config.yaml"), expected.as_bytes()).await;
+            assert_eq!(read_record("operations", op)["state"], "running");
+            assert!(Command::new("kill")
+                .arg("-TERM").arg(environment.agent.id().to_string())
+                .status().unwrap().success());
+            let status = timeout(10_000, async {
+                loop {
+                    if let Some(exit) = environment.agent.try_wait().unwrap() {
+                        break exit;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            }).await.expect("the agent must exit after the transaction");
+            assert!(status.success());
+            assert_eq!(
+                fs::read_to_string(root.join("lifecycle.log")).unwrap(),
+                "Starry Control Agent ready\nStarry Control Agent drained\n"
+            );
+            let done = read_record("operations", op);
+            assert_eq!(done["state"], "succeeded");
+            let audit = read_record("audit", done["audit_id"].as_str().unwrap());
+            assert_eq!(audit["result"], "succeeded");
+            assert_eq!(audit["operation_id"], op);
+            assert_eq!(done["activation_ack"]["source_digest"], digest);
+            assert_eq!(fs::read(root.join("config.yaml")).unwrap(), expected.as_bytes());
+            }
+        });
+}
+
 #[test]
 fn reload_outage_restores_exact_bytes_and_blocks_writes_until_reconciled() {
     let _guard = CONTROL_AGENT_TEST_LOCK.lock().unwrap();
@@ -2089,7 +2189,7 @@ fn source_proof_is_single_use_and_does_not_authorize_a_blocked_registration() {
         .unwrap()
         .block_on(async {
             let (mut env, port, address, instance, identity, secret) =
-                start_control_pair(true).await;
+                start_control_pair(true, None).await;
             env.hbbs.kill().unwrap();
             env.hbbs.wait().unwrap();
             let (pk, sk) = sign::gen_keypair();

@@ -234,8 +234,17 @@ terminal operation、idempotency、audit 与 recovery record 在 24 小时后过
 和 256 MiB 总 state budget 限制。pending/running/manual-intervention record 绝不会自动清理；
 受保护记录填满 store 时会 fail closed，必须由 operator 先完成 reconciliation。
 
-rollback 是从 `/config/history` 选择的全新审计事务，不删除历史。`restart_required` plan
-不会被 apply，Agent 也绝不调用 Docker 或 systemd。
+回退从 `/config/history` 选择目标，每次都产生一笔独立的审计事务。配置历史单独按
+100 条或 128 MiB 的上限保留。达到任一上限后继续写入时，代理按时间依次清理较早的
+修订。最近两条、匹配现用文件的最新一条，以及内容与现用文件不同的最新一条优先保留。
+同一份内容可能有多个修订，旧编号会过期。回退前重新获取列表并核对目标，长期保留需另做备份。
+
+Unix 下收到 SIGTERM 后，代理先停止接收请求，随后等待已接收的操作完成。配置应用和回退的
+HTTP 202 仅表示已受理。关闭请求和完成配置事务共用 25 秒。请先停止管理写入，等代理退出后
+再停止 HBBS。若超过时限或进程被强行结束，重启时仍有未决事务须按下方流程核对。
+启动完成和正常停止分别向标准错误输出固定的 `Starry Control Agent ready` 和
+`Starry Control Agent drained`，均不包含实例、地址或请求详情。
+`restart_required` 计划不会被应用，代理也不会调用 Docker 或 systemd。
 
 ## 恢复 runbook
 
