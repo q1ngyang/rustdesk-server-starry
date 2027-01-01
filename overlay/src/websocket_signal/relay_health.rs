@@ -1099,7 +1099,6 @@ mod tests {
         *STATE.write().unwrap() = saved;
     }
 
-
     #[test]
     fn native_filter_is_unchanged() {
         let configured = vec!["relay-a".to_owned(), "relay-b".to_owned()];
