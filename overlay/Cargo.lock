@@ -491,16 +491,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
-name = "default_net"
-version = "0.1.0"
-source = "git+https://github.com/rustdesk-org/default_net#78f8f70cd85151a3a2c4a3230d80d5272703c02e"
-dependencies = [
- "anyhow",
- "regex",
- "winapi",
-]
-
-[[package]]
 name = "der-parser"
 version = "8.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -933,7 +923,6 @@ dependencies = [
  "bytes",
  "chrono",
  "confy",
- "default_net",
  "directories-next",
  "dirs-next",
  "env_logger",
@@ -957,7 +946,6 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
- "sha2",
  "socket2 0.3.19",
  "sodiumoxide",
  "sysinfo",

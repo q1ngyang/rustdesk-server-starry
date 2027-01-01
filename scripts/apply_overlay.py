@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import shutil
 from pathlib import Path
@@ -438,6 +439,19 @@ def patch_dependencies(upstream: Path) -> None:
 
 def patch_common(upstream: Path) -> None:
     common = upstream / "src/common.rs"
+    # The optional daily server-version POST is the only consumer of the
+    # split library's fingerprint API. Keep the operator's --software-url.
+    main = upstream / "src/main.rs"
+    if "check_software_update" in main.read_text():
+        before, sep, poll = common.read_text().partition("pub fn check_software_update()")
+        if not sep or hashlib.sha256(poll.encode()).hexdigest() != (
+            "38c16533069df098139049d9a9202d7e94425d2145f1859e262984d7c1fdc51f"
+        ):
+            raise RuntimeError("unexpected server update routine")
+        common.write_text(before.rstrip() + "\n")
+        replace_once(common, "allow_err, anyhow::{Context, Result}, get_version_number,",
+                     "anyhow::{Context, Result},")
+        replace_once(main, "    crate::common::check_software_update();\n", "")
     content = common.read_text(encoding="utf-8")
     if 'include!("identity.rs")' not in content:
         replace_once(common, "    io::prelude::*,\n    io::Read,\n", "")
@@ -1667,13 +1681,36 @@ async fn make_pair_(
     )
 
 
+# RustDesk workspace revision 4b066b1fbaa8d5d6f9b53cb1e5b25e484f229da1.
+# The two allowed states keep clean and idempotent overlay runs distinct.
+COMMON_INPUT = "afc2d3f76d7ce3a4e635537e4b911d9298cee05dbc1c6024658e0f4835690a72"
+COMMON_PATCHED = "41e0604c3473426a9a15dfbb153191d156eec23fd83cc0833146be04c3f8432a"
+
+
+def common_digest(root: Path) -> str:
+    """Pin the whole library, including RustDesk's root LICENCE and hidden files."""
+    if root.is_symlink() or root.parent.is_symlink() or not root.is_dir():
+        raise RuntimeError("expected a plain libs/hbb_common directory")
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise RuntimeError("linked common input")
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise RuntimeError("unexpected common input")
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def patch_hbb_common(upstream: Path) -> None:
     common_root = upstream / "libs/hbb_common"
     manifest = common_root / "Cargo.toml"
     lib = common_root / "src/lib.rs"
     proxy = common_root / "src/proxy.rs"
     if not all(path.is_file() for path in (manifest, lib, proxy)):
-        raise RuntimeError("hbb_common submodule is not initialized")
+        raise RuntimeError("missing RustDesk workspace library")
 
     content = manifest.read_text(encoding="utf-8")
     if 'dlopen = "0.1"\n' in content:
@@ -1709,6 +1746,11 @@ pub use dlopen;
             "        let verifier = tokio_rustls::rustls::ClientConfig::with_platform_verifier()\n"
             "            .map_err(|err| ProxyError::AddressResolutionFailed(err.to_string()))?;\n",
         )
+
+    # Match the documented 1.5.5 connection type number on the wire.
+    proto = common_root / "protos/rendezvous.proto"
+    if "VIEW_CAMERA = 4;" not in proto.read_text():
+        replace_once(proto, "  RDP = 3;\n", "  RDP = 3;\n  VIEW_CAMERA = 4;\n")
 
     patch_relay_quality_proto(
         common_root / "protos/rendezvous.proto",
@@ -6499,6 +6541,10 @@ def main() -> None:
     if not all(path.is_file() for path in required):
         raise SystemExit(f"not a compatible rustdesk-server checkout: {upstream}")
 
+    common = upstream / "libs/hbb_common"
+    if common_digest(common) not in (COMMON_INPUT, COMMON_PATCHED):
+        raise SystemExit("expected pinned RustDesk workspace library and LICENCE")
+
     copy_overlay(repo_root, upstream)
     patch_dependencies(upstream)
     patch_hbb_common(upstream)
@@ -6527,6 +6573,8 @@ def main() -> None:
     import overlay_stages
     overlay_stages.apply(upstream)
     overlay_stages.static_meter(upstream)
+    if common_digest(common) != COMMON_PATCHED:
+        raise SystemExit("unexpected patched RustDesk workspace library")
     print(f"rustdesk-server-starry overlay applied to {upstream}")
 
 

@@ -80,4 +80,6 @@ HBBS、HBBR、工具和控制代理的安装包现在先写到目标目录内的
 
 ## 独立安装包的声明
 
-Linux 压缩包包含四个程序、LICENSE 和 Starry-Cargo.txt。单独下载程序时，请同时保留这两份声明。镜像内的两份文件位于 /usr/share/doc/rustdesk-server-starry/。各 Debian 包的 copyright 同时包含许可证和依赖声明。即使精简系统过滤单独的 Starry-Cargo.txt，仍可从该文件读取两份文本。清单含锁文件中的可选工具与其他平台依赖。横线表示未找到文本。分发前仍需核实 hbb_common 和 default_net 的依据并完成源码交付。
+Linux 压缩包包含四个程序、LICENSE 和 Starry-Cargo.txt。单独下载程序时，请同时保留这两份声明。镜像内的两份文件位于 /usr/share/doc/rustdesk-server-starry/。各 Debian 包的 copyright 同时包含许可证和依赖声明。即使精简系统过滤单独的 Starry-Cargo.txt，仍可从该文件读取两份文本。清单含锁文件中的可选工具与其他平台依赖。横线表示未找到文本。分发前仍需复核新来源、变更声明和对应源码。
+
+自 2027-01-01 的本地修订起，公共库使用 [RustDesk 工作区固定版本](https://github.com/rustdesk/rustdesk/tree/4b066b1fbaa8d5d6f9b53cb1e5b25e484f229da1/libs/hbb_common)，连同根目录 LICENCE 一起导出。构建不再使用拆分后的 hbb_common 子模块或 default_net。HBBS 不再定期发送设备指纹来检查服务端新版本，维护者需自行关注更新。管理员通过 `--software-url` 配置的客户端下载地址保持有效。旧归档和旧测试结论只对应原提交。

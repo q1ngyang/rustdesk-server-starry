@@ -91,7 +91,12 @@ def main() -> None:
         )
     assert "name: Experimental Windows amd64 compatibility" in build
     assert "continue-on-error: true" in build
+    assert "submodule update" not in build, "do not reintroduce the split library"
     for source_control in (
+        "upstream_common_commit=4b066b1fbaa8d5d6f9b53cb1e5b25e484f229da1",
+        'https://github.com/rustdesk/rustdesk.git "$upstream_common_commit"',
+        'git -C _common archive "$upstream_common_commit:libs/hbb_common"',
+        'cmp LICENSE _upstream/libs/hbb_common/LICENCE',
         '"refs/tags/${UPSTREAM_REF}:refs/tags/${UPSTREAM_REF}"',
         'git -C _upstream rev-parse "${UPSTREAM_REF}^{commit}"',
         "upstream_commit: ${{ steps.upstream.outputs.upstream_commit }}",
@@ -141,8 +146,8 @@ def main() -> None:
     # inventory from the new Cargo archives before changing these pins.
     for path, digest in (
         ("LICENSE", "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"),
-        ("overlay/Cargo.lock", "6c8fc919089fd8d842cc319849621d16f98ee4d23db8419c807d52880d19b9e4"),
-        ("Starry-Cargo.txt", "3374625e9700a4bb79dc94f6977be2351dec3a162d3ffcfbfa0bcf0d1d7ab829"),
+        ("overlay/Cargo.lock", "5fc672bde0b8747a35181efc39e9924fdaec723caed513f6a2d52c542d28c3d5"),
+        ("Starry-Cargo.txt", "879c076feb29c58c7934402d1cd1f43cf4f6bdd80a52f4c1966a61e0c3c4e2d4"),
     ):
         assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, (
             f"review standalone distribution notices for {path}"
@@ -228,7 +233,7 @@ def main() -> None:
     lockfile = ROOT / "overlay/Cargo.lock"
     assert lockfile.is_file(), "the reviewed Cargo lockfile is missing"
     assert hashlib.sha256(lockfile.read_bytes()).hexdigest() == (
-        "6c8fc919089fd8d842cc319849621d16f98ee4d23db8419c807d52880d19b9e4"
+        "5fc672bde0b8747a35181efc39e9924fdaec723caed513f6a2d52c542d28c3d5"
     ), "the fixed Cargo dependency graph changed without review"
     for dependency_control in (
         'tokio-rusqlite = { version = "0.7", features = ["bundled"] }',
@@ -240,7 +245,7 @@ def main() -> None:
         )
     lock_text = lockfile.read_text(encoding="utf-8")
     database_source = (ROOT / "overlay/src/database.rs").read_text(encoding="utf-8")
-    for removed_dependency in ('name = "sqlx"', 'name = "deadpool"'):
+    for removed_dependency in ('name = "sqlx"', 'name = "deadpool"', 'default_net'):
         assert removed_dependency not in lock_text, (
             f"fixed graph still contains obsolete dependency: {removed_dependency}"
         )

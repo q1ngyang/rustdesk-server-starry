@@ -22,21 +22,21 @@ sha256sum -c SHA256SUMS
 python3 source/scripts/check_patch_evidence.py .
 ```
 
-Commit `d5fd3b8` proposed the examples before implementation `87adae0`. See the observations for binary and generated source hashes, the official client manifest and the isolated Kessoku resource manifest digest. Set U to an existing read-only RustDesk Server checkout with the pinned libs/hbb_common submodule available. Set P to protos/rendezvous.proto from official 1.5.5 client hbb_common `4aa4ed26519b15ede45ca3fa5b955c687b4cd3ae`. The test verifies the client file digest before comparing generated fields. Keep the existing development volume cache settings. Use CI Rust 1.97.1, the Linux build dependencies, Python 3.11+, OpenSSL, libsodium, socat and iproute2. Cache test dependencies in advance. Use disposable lab data only.
+Commit `d5fd3b8` proposed the examples before implementation `87adae0`. See the observations for binary and generated source hashes, the official client manifest and the isolated Kessoku resource manifest digest. Set U to an existing read-only RustDesk Server checkout with the old submodule available for the 1.4.0 control only. Set D to a read-only rustdesk/rustdesk checkout containing the pinned workspace revision. Set P to protos/rendezvous.proto from official 1.5.5 client hbb_common `4aa4ed26519b15ede45ca3fa5b955c687b4cd3ae`. The test verifies the client file digest before comparing generated fields. Keep the existing development volume cache settings. Use CI Rust 1.97.1, the Linux build dependencies, Python 3.11+, OpenSSL, libsodium, socat and iproute2. Cache test dependencies in advance. Use disposable lab data only.
 
 Run in Bash from the Starry root. The isolated network has no external egress. Rust tests need a non-loopback interface. A private resolver configuration avoids waiting on external DNS. With a dead route, resolution of relay.example.test initially delayed the authentication fixture beyond its listener deadline. The same test passed after changing the test namespace. The two overlay applications produced 229 identical files. Compare before building because upstream build.rs updates the time in src/version.rs. Record actual hashes for each rebuild.
 
 ```bash
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
-: "${DEV_TEMP_BASE:?}" "${TMPDIR:?}" "${CARGO_TARGET_DIR:?}" "${U:?}" "${P:?}"
+: "${DEV_TEMP_BASE:?}" "${TMPDIR:?}" "${CARGO_TARGET_DIR:?}" "${U:?}" "${P:?}" "${D:?}"
 mountpoint -q /mnt/dev-temp
 test "$(git rev-parse '1.1.16-patch-v1.4.0^{commit}')" = 622e78431ed954ea1cc83174cd7132748861999d
 python3 scripts/check_contracts.py
 python3 scripts/check_workflows.py
 python3 scripts/check_docs.py
 python3 -m unittest discover -s scripts -p test_docs.py
-python3 scripts/test_overlay_replay.py "$U" "$P"
+python3 scripts/test_overlay_replay.py "$U" "$P" "$D"
 W=$(mktemp -d "$DEV_TEMP_BASE/build/projects/starry141.XXXXXXXX")
 chmod 700 "$W"
 mkdir "$W/tag"
@@ -45,9 +45,15 @@ for group in old new; do
   T="$W/$group"
   mkdir -p "$T/libs/hbb_common" "$W/$group-bin"
   git -C "$U" archive 73523b31cfd25d77dee862e6fc9f5e1fb5e485ef | tar xf - -C "$T"
-  git -C "$U/libs/hbb_common" archive 83419b6549636ee39dacef7776c473f5802e08d6 | tar xf - -C "$T/libs/hbb_common"
-  src=$PWD
-  if [ "$group" = old ]; then src="$W/tag"; fi
+  if [ "$group" = old ]; then
+    src="$W/tag"
+    git -C "$U/libs/hbb_common" archive 83419b6549636ee39dacef7776c473f5802e08d6 | tar xf - -C "$T/libs/hbb_common"
+  else
+    src=$PWD
+    pin=4b066b1fbaa8d5d6f9b53cb1e5b25e484f229da1
+    git -C "$D" archive "$pin:libs/hbb_common" | tar xf - -C "$T/libs/hbb_common"
+    git -C "$D" show "$pin:LICENCE" > "$T/libs/hbb_common/LICENCE"
+  fi
   python3 "$src/scripts/apply_overlay.py" "$T"
   (cd "$T" && cargo build --locked --release --bins -j 4)
   cp "$CARGO_TARGET_DIR"/release/{hbbs,hbbr,rustdesk-utils,starry-control-agent} "$W/$group-bin/"

@@ -22,21 +22,21 @@ sha256sum -c SHA256SUMS
 python3 source/scripts/check_patch_evidence.py .
 ```
 
-开发分支先以 `d5fd3b8` 给出样例，`87adae0` 实施。程序、生成源、官方客户端文件清单和隔离 Kessoku 资源摘要见逐项观测。官方 1.5.5 的 hbb_common 为 `4aa4ed26519b15ede45ca3fa5b955c687b4cd3ae`。设置 U 指向已有只读 RustDesk Server checkout，内含可访问固定提交的 libs/hbb_common 子模块。P 指向上述客户端提交的 protos/rendezvous.proto。脚本先验证客户端文件摘要，再分别比对生成的字段。保留已有开发盘缓存变量，使用仓库 CI 的 Rust 1.97.1、Linux 构建依赖、Python 3.11+、OpenSSL、libsodium、socat 和 iproute2。先预备离线测试依赖。不要把人工复核实例、正式数据或部署凭据带入。
+开发分支先以 `d5fd3b8` 给出样例，`87adae0` 实施。程序、生成源、官方客户端文件清单和隔离 Kessoku 资源摘要见逐项观测。官方 1.5.5 的 hbb_common 为 `4aa4ed26519b15ede45ca3fa5b955c687b4cd3ae`。设置 U 指向已有只读 RustDesk Server checkout，其中的旧子模块仅用于 1.4.0 对照。D 指向含固定工作区提交的只读 rustdesk/rustdesk 仓库。P 指向上述客户端提交的 protos/rendezvous.proto。脚本先验证客户端文件摘要，再分别比对生成的字段。保留已有开发盘缓存变量，使用仓库 CI 的 Rust 1.97.1、Linux 构建依赖、Python 3.11+、OpenSSL、libsodium、socat 和 iproute2。先预备离线测试依赖。不要把人工复核实例、正式数据或部署凭据带入。
 
 在 Starry 根目录用 Bash 执行。测试命名空间内没有外部出口。Rust 测试需要非回环接口，单独挂载仅指向本地的 DNS 配置。初次空路由测试中，relay.example.test 的解析等待曾导致认证测试在监听前超时。只调整命名空间后原测试通过。生成器两次输出共 229 个文件，逐字节相同。上游 build.rs 在 Cargo 开始后更新 src/version.rs 的构建时间。源码复验须在编译前进行，跨时刻重建应保存各自的实际程序摘要。
 
 ```bash
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
-: "${DEV_TEMP_BASE:?}" "${TMPDIR:?}" "${CARGO_TARGET_DIR:?}" "${U:?}" "${P:?}"
+: "${DEV_TEMP_BASE:?}" "${TMPDIR:?}" "${CARGO_TARGET_DIR:?}" "${U:?}" "${P:?}" "${D:?}"
 mountpoint -q /mnt/dev-temp
 test "$(git rev-parse '1.1.16-patch-v1.4.0^{commit}')" = 622e78431ed954ea1cc83174cd7132748861999d
 python3 scripts/check_contracts.py
 python3 scripts/check_workflows.py
 python3 scripts/check_docs.py
 python3 -m unittest discover -s scripts -p test_docs.py
-python3 scripts/test_overlay_replay.py "$U" "$P"
+python3 scripts/test_overlay_replay.py "$U" "$P" "$D"
 W=$(mktemp -d "$DEV_TEMP_BASE/build/projects/starry141.XXXXXXXX")
 chmod 700 "$W"
 mkdir "$W/tag"
@@ -45,9 +45,15 @@ for group in old new; do
   T="$W/$group"
   mkdir -p "$T/libs/hbb_common" "$W/$group-bin"
   git -C "$U" archive 73523b31cfd25d77dee862e6fc9f5e1fb5e485ef | tar xf - -C "$T"
-  git -C "$U/libs/hbb_common" archive 83419b6549636ee39dacef7776c473f5802e08d6 | tar xf - -C "$T/libs/hbb_common"
-  src=$PWD
-  if [ "$group" = old ]; then src="$W/tag"; fi
+  if [ "$group" = old ]; then
+    src="$W/tag"
+    git -C "$U/libs/hbb_common" archive 83419b6549636ee39dacef7776c473f5802e08d6 | tar xf - -C "$T/libs/hbb_common"
+  else
+    src=$PWD
+    pin=4b066b1fbaa8d5d6f9b53cb1e5b25e484f229da1
+    git -C "$D" archive "$pin:libs/hbb_common" | tar xf - -C "$T/libs/hbb_common"
+    git -C "$D" show "$pin:LICENCE" > "$T/libs/hbb_common/LICENCE"
+  fi
   python3 "$src/scripts/apply_overlay.py" "$T"
   (cd "$T" && cargo build --locked --release --bins -j 4)
   cp "$CARGO_TARGET_DIR"/release/{hbbs,hbbr,rustdesk-utils,starry-control-agent} "$W/$group-bin/"
