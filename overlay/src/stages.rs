@@ -100,7 +100,7 @@ pub(crate) fn snapshot() -> Value {
 
 // HBBR is a separate process. Emit one bounded line per sampled close, without
 // attaching the session UUID or guessing when the remote TCP stacks sent FIN.
-pub fn relay_end(first: &'static str, reason: &'static str, elapsed: Duration) {
+pub fn relay_end(generation: u64, first: &'static str, reason: &'static str, elapsed: Duration) {
     if !*ACTIVE {
         return;
     }
@@ -114,10 +114,11 @@ pub fn relay_end(first: &'static str, reason: &'static str, elapsed: Duration) {
         if *used < CAP as u32 {
             *used += 1;
             hbb_common::log::info!(
-                "STARRY_RELAY_END first={} reason={} next=release_pair elapsed_ms={}",
+                "STARRY_RELAY_END first={} reason={} next=release_pair elapsed_ms={} generation={}",
                 first,
                 reason,
-                elapsed.as_millis()
+                elapsed.as_millis(),
+                generation
             );
         }
     }

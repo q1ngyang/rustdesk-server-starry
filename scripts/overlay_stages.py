@@ -14,8 +14,6 @@ def apply(root: Path) -> None:
     relay = root / 'src/relay_server.rs'
     if 'hbbs::stages::relay_end' not in relay.read_text():
         forwarding(relay)
-    if "async fn queue_delivery_ping" not in relay.read_text():
-        delivery_progress(relay)
     if "let mut read_idle = Duration::ZERO;" not in relay.read_text():
         receive_budget(relay)
     if "mod relay_io;" not in relay.read_text():
@@ -43,30 +41,6 @@ def receive_budget(relay):
     replace_once(relay, "                if last_recv_time.elapsed().as_secs() > 30 {",
                  """                read_idle += wait_started.elapsed();
                 if read_idle.as_secs() > 30 {""")
-
-
-def delivery_progress(relay):
-    # The next binary send flushes both frames. The automatic Pong is
-    # consumed by the existing WS read loop. The distinct empty payload
-    # cannot answer the 16-byte Fleet RTT challenge.
-    replace_once(relay, "    fn is_ws(&self) -> bool;",
-                 """    async fn queue_delivery_ping(&mut self) -> ResultType<()> { Ok(()) }
-    fn is_ws(&self) -> bool;""")
-    replace_once(relay, "    async fn measure_ping(&mut self, nonce:[u8;16]){",
-                 """    async fn queue_delivery_ping(&mut self) -> ResultType<()> {
-        self.feed(tungstenite::Message::Ping(Default::default())).await?;
-        Ok(())
-    }
-    async fn measure_ping(&mut self, nonce:[u8;16]){""")
-    for out, leg in [("stream", "incoming"), ("peer", "waiting")]:
-        anchor = f"                        if let Err(e) = {out}.send_raw(bytes.into()).await {{"
-        replace_once(relay, anchor, f"""                        if {leg}.delivery_probe(len) {{
-                            if let Err(e) = {out}.queue_delivery_ping().await {{
-                                ended("{leg}","write_error");
-                                return Err(e.into());
-                            }}
-                        }}
-""" + anchor)
 
 
 def signal(server):
@@ -123,17 +97,18 @@ def signal(server):
 
 
 def forwarding(relay):
+    # The local admission generation distinguishes reused UUIDs and concurrent
+    # closes. Keep addresses and wire identifiers out of the exported event.
+    replace_once(relay, 'log::info!("Relayrequest {} from {} got paired", rf.uuid, addr);',
+                 'log::info!("Relayrequest {} from {} got paired generation={}", rf.uuid, addr, pending.generation);')
+    replace_once(relay, 'relay(&rf.uuid,leg,pending.leg,',
+                 'relay(&rf.uuid,pending.generation,leg,pending.leg,')
+    replace_once(relay, 'uuid:&str,mut incoming:', 'uuid:&str,generation:u64,mut incoming:')
     replace_once(relay, '    let mut pair=fleet_node::paths::Pair::new();',
                  '''    let opened = std::time::Instant::now();
-    let ended = |side, cause| hbbs::stages::relay_end(side,cause,opened.elapsed());
+    let ended = |side, cause| hbbs::stages::relay_end(generation,side,cause,opened.elapsed());
     let mut pair=fleet_node::paths::Pair::new();''')
-    for out, side, branch in [('stream','waiting','waiting'),('peer','incoming','incoming')]:
-        anchor = f'                        {out}.send_raw(bytes.into()).await?;'
-        other = 'incoming' if side == 'waiting' else 'waiting'
-        replace_once(relay, anchor, f'''                        if let Err(e) = {out}.send_raw(bytes.into()).await {{
-                            ended("{other}","write_error");
-                            return Err(e.into());
-                        }}''')
+    for branch in ("waiting", "incoming"):
         replace_once(relay, f'''                        {branch}.traffic(len);
                         fleet_node::forwarded(len);
                     }}
@@ -142,7 +117,7 @@ def forwarding(relay):
                         fleet_node::forwarded(len);
                     }}
                 }} else {{
-                    ended("{side}", if res.is_none() {{"eof"}} else {{"read_error"}});
+                    ended("{branch}", if res.is_none() {{"eof"}} else {{"read_error"}});
                     break;''')
     replace_once(relay, '                    bail!("Timeout");',
                  '                    ended("timer","idle");\n                    bail!("Timeout");')
@@ -174,20 +149,21 @@ def static_meter(root: Path) -> None:
 
 
 def duplex(relay):
-    """Permit one queued write per WS leg without serializing reverse traffic."""
+    """Permit one queued write per leg without serializing reverse traffic."""
     replace_once(relay, "async fn relay(\n", """#[path = "relay_io.rs"]
 mod relay_io;
 
 async fn relay(
 """)
-    replace_once(relay, "    fn is_ws(&self) -> bool;", """    fn websocket(&mut self) -> Option<&mut relay_io::Ws> { None }
-    fn is_ws(&self) -> bool;""")
-    impl = "impl StreamTrait for tokio_tungstenite::WebSocketStream<TcpStream> {"
-    replace_once(relay, impl, impl + """
-    fn websocket(&mut self) -> Option<&mut relay_io::Ws> { Some(self) }""")
+    poll = ("fn poll_delivery(&mut self, frame:&mut relay_io::Delivery, "
+            "cx:&mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>>")
+    replace_once(relay, "    fn is_ws(&self) -> bool;", f"    {poll};\n    fn is_ws(&self) -> bool;")
+    for kind, method in [("FramedStream", "poll_tcp"),
+                         ("tokio_tungstenite::WebSocketStream<TcpStream>", "poll_ws")]:
+        impl = f"impl StreamTrait for {kind} {{"
+        replace_once(relay, impl, impl + f"\n    {poll} {{ frame.{method}(self,cx) }}")
     start = "    let mut read_idle = Duration::ZERO;"
     replace_once(relay, start, start + """
-    let duplex = stream.is_ws() && peer.is_ws();
     let mut to_stream = None;
     let mut to_peer = None;""")
     clock = "        let wait_started = std::time::Instant::now();"
@@ -201,14 +177,10 @@ async fn relay(
         # Keep the pinned bandwidth, policy and accounting logic for both legs.
         arm = f"            res = {source}.recv(Some(&mut {sender})) => {{\n"
         original = relay.read_text().split(arm, 1)[1].split("\n            },", 1)[0]
-        anchor = f"                        if {receiver}.delivery_probe(len) {{"
+        anchor = f"                        {dest}.send_raw(bytes.into()).await?;"
         count = "                        fleet_node::forwarded(len);"
         write = original[original.index(anchor):original.index(count) + len(count)]
-        body = original.replace(write, f"""                        if duplex {{
-                            to_{dest} = Some(relay_io::Delivery::new(bytes.into(), {receiver}.delivery_probe(len)));
-                        }} else {{
-{indent(write, "    ")}
-                        }}""")
+        body = original.replace(write, f"""                        to_{dest} = Some(relay_io::Delivery::new(bytes.into(), {receiver}.delivery_probe(len)));""")
         sock = "peer.as_mut()" if source == "peer" else "stream"
         replace_once(relay, arm + original, f"""            event = relay_io::event({sock}, &mut {sender}, &mut to_{source}, read_{source}) => {{
                 match event {{
@@ -216,9 +188,14 @@ async fn relay(
 {indent(body, "        ")}
                     }}
                     Ok(relay_io::Event::Flushed) => {{
-                        let len = to_{source}.take().expect("completed WebSocket frame").len;
+                        let frame = to_{source}.take().expect("completed relay frame");
+                        let len = frame.len;
                         {receiver}.traffic(len);
                         fleet_node::forwarded(len);
+                        if frame.eof {{
+                            ended("{sender}", "eof");
+                            break;
+                        }}
                     }}
                     Err(error) => {{
                         ended("{sender}", "write_error");

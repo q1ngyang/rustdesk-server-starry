@@ -1,6 +1,6 @@
-//! Bounded WSS forwarding. A full write window must not hide traffic
+//! Bounded TCP and WebSocket forwarding. A full write window must not hide traffic
 //! received through the same socket in the opposite direction.
-use super::{fleet_node::paths::Leg, Bytes, BytesMut, Error, StreamTrait, TcpStream};
+use super::{fleet_node::paths::Leg, Bytes, BytesMut, Error, FramedStream, StreamTrait, TcpStream};
 use hbb_common::futures_util::Sink;
 use std::{
     future::{pending, poll_fn, Future},
@@ -9,7 +9,7 @@ use std::{
 };
 use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
 
-pub(super) type Ws = WebSocketStream<TcpStream>;
+type Ws = WebSocketStream<TcpStream>;
 
 pub(super) enum Event {
     Input(Option<Result<BytesMut, Error>>),
@@ -21,6 +21,7 @@ pub(super) enum Event {
 pub(super) struct Delivery {
     pub len: usize,
     ping: bool,
+    pub eof: bool,
     data: Option<Bytes>,
 }
 
@@ -30,7 +31,32 @@ impl Delivery {
             len: data.len(),
             data: Some(data),
             ping,
+            eof: false,
         }
+    }
+
+    pub(super) fn poll_tcp(
+        &mut self,
+        stream: &mut FramedStream,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        // Keep the selected BytesCodec: raw for TCP pairs, framed for mixed.
+        // HBBR constructs FramedStream::from with no encryption or send timer.
+        let mut sink = Pin::new(&mut **stream);
+        if self.data.is_some() {
+            ready!(sink.as_mut().poll_ready(cx))?;
+            let data = self.data.take().expect("frame is queued");
+            sink.as_mut().start_send(data)?;
+        }
+        sink.poll_flush(cx)
+    }
+
+    pub(super) fn poll_ws(
+        &mut self,
+        stream: &mut Ws,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        self.poll(Pin::new(stream), cx).map_err(Error::other)
     }
 
     fn poll(
@@ -59,7 +85,7 @@ pub(super) async fn event<T: StreamTrait + ?Sized>(
     leg: &mut Leg,
     output: &mut Option<Delivery>,
     readable: bool,
-) -> Result<Event, tungstenite::Error> {
+) -> std::io::Result<Event> {
     let Some(frame) = output else {
         if !readable {
             return pending().await;
@@ -67,18 +93,19 @@ pub(super) async fn event<T: StreamTrait + ?Sized>(
         return Ok(Event::Input(socket.recv(Some(leg)).await));
     };
     poll_fn(|cx| {
-        let ws = socket
-            .websocket()
-            .expect("only WebSocket writes are queued");
-        if let Poll::Ready(result) = frame.poll(Pin::new(ws), cx) {
+        if let Poll::Ready(result) = socket.poll_delivery(frame, cx) {
             return Poll::Ready(result.map(|_| Event::Flushed));
         }
-        if !readable {
+        if !readable || frame.eof {
             return Poll::Pending;
         }
-        // WS recv only awaits StreamExt::next. Its decoder and the read
-        // waker live on the socket, as in the surrounding select! loop.
+        // Both decoders retain their read state across select! cancellation.
+        // A half-close must not discard bytes already queued to this socket.
         match Future::poll(socket.recv(Some(leg)).as_mut(), cx) {
+            Poll::Ready(None) => {
+                frame.eof = true;
+                Poll::Pending
+            }
             Poll::Ready(input) => Poll::Ready(Ok(Event::Input(input))),
             Poll::Pending => Poll::Pending,
         }
