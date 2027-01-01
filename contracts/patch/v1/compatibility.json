@@ -4,9 +4,9 @@
   "base": "622e78431ed954ea1cc83174cd7132748861999d",
   "candidate": "1.1.16-patch-v1.4.1",
   "kind": "contract_examples_not_acceptance",
-  "gates": {"functional": "pending", "A26": "pending", "A27": "pending", "A28": "pending"},
+  "gates": {"functional": "passed", "A26": "passed", "A27": "passed", "A28": "passed"},
   "C01": {
-    "status": "proposed_receiver_unverified",
+    "status": "opt_in_tested_with_3.1.1_development_receiver",
     "enabled_by_default": false,
     "opt_in": "STARRY_FLEET_FINAL_METER=1",
     "offer_and_accept": {"X-Starry-Fleet-Final": "1"},

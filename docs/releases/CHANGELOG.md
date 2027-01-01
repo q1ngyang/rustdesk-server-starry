@@ -6,9 +6,9 @@ This file records Starry overlay changes. The full artifact version combines
 the official RustDesk Server version with the Starry patch version, for example
 `1.1.16-patch-v1.4.0`.
 
-## patch-v1.4.1 development
+## patch-v1.4.1
 
-Adds native UDP negotiation, optional stage observations, readiness and negotiated accounting. [Review the outstanding gates before testing](RELEASE-NOTES-patch-v1.4.1.md).
+Adds native UDP negotiation, optional stage observations, readiness and negotiated accounting. [See verification scope, limitations and rollback](RELEASE-NOTES-patch-v1.4.1.md).
 
 ## patch-v1.4.0
 
