@@ -434,6 +434,13 @@ def verify_accounting(h):
         start = time.monotonic()
         for i in range(count):
             a.sendall(native(packet))
+            # Each 256 KiB of application data queues exactly one empty
+            # delivery Ping ahead of the frame. Neither Ping nor Pong is billed.
+            if (i + 1) * size == 256 * 1024:
+                header = read_exact(b, 2)
+                assert header == b"\x89\x00", (i + 1, header.hex())
+                b.sendall(b"\x8a\x80" + secrets.token_bytes(4))
+                print("Fleet delivery Ping before block", i + 1, header.hex(), flush=True)
             assert read_exact(b, 4) == b"\x82\x7e" + size.to_bytes(2, "big")
             assert read_exact(b, size) == packet
         duration = time.monotonic() - start
@@ -445,7 +452,7 @@ def verify_accounting(h):
         assert read_exact(a, 14) == native(b"still-running")
         wait_for(lambda: len(h.record) >= 5)
         stats = h.record[4][1]["sample"]
-        assert stats["rx_bytes"] == stats["tx_bytes"] == size * count + 13
+        assert stats["rx_bytes"] == stats["tx_bytes"] == size * count + 13, (stats["rx_bytes"], stats["tx_bytes"])
         assert stats["sessions"] == 1
     wait_for(lambda: not h.commands)
     assert h.latest["sample"]["sessions"] == 0
