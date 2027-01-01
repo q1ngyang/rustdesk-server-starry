@@ -20,3 +20,10 @@ regexes = [
   '''Connection authentication denied: kind=punch_hole transport=\{:\?\} reason=\{\}''',
   '''Connection authentication denied: kind=punch_hole''',
 ]
+
+[[allowlists]]
+description = "Exact SHA-256 of the historical 3.1.0 fixture's /app/kessoku-api. The original result moved out of contracts."
+condition = "AND"
+paths = ['''^contracts/patch/v1/linux-amd64[.]json$''']
+regexTarget = "line"
+regexes = ['''"api_sha256": "ad12b31d66c691382f3e5b19497cd507f12b004deb9b4211cdd90be279405962",''']

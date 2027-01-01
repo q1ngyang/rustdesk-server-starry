@@ -2,9 +2,15 @@
 
 [简体中文](RELEASE-NOTES-patch-v1.4.1.zh-CN.md) · [Machine-readable contract](../../contracts/patch/v1/compatibility.json) · [Local results](patch-v1.4.1-linux-amd64.json) · [Replay](../reference/PATCH-141-REPLAY.md)
 
-**Release blocked.** The baseline is official tag `1.1.16-patch-v1.4.0` at `622e78431ed954ea1cc83174cd7132748861999d`. These Linux amd64 executables are for isolated tests. No official image has been produced. Functional completeness, first install A26, adding a relay A27 and maintenance A28 each require independent approval. Cross-host and public paths, Kessoku ingestion and unassisted S6 trials remain open. Keep the existing release lock.
+**Release blocked.** The baseline is official tag `1.1.16-patch-v1.4.0` at `622e78431ed954ea1cc83174cd7132748861999d`. Existing binaries are for isolated development. The release gates for functional completeness, first install A26, adding a relay A27 and maintenance A28 remain unchanged. The linked historical results retain earlier failures. The observations below apply only to the stated environments.
 
 For a new Linux amd64 site with accounts, an admin console, signalling and relay, we recommend [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6). Check that the matching S6 image and Compose file have been released before deploying. For standalone Starry, see [Docker](https://github.com/q1ngyang/rustdesk-server-starry/wiki/Docker-Deployment) and [native installation](https://github.com/q1ngyang/rustdesk-server-starry/wiki/Native-Deployment).
+
+## 1.4.1 development checks and limitations
+
+- The official Linux 1.5.5 desktop delivered pointer and keyboard events across hosts with automatic direct selection and forced relay on an isolated encrypted network. A separate forced relay used WSS over a restricted public high port with a temporary test CA. Both the target input and the controller frame changes were observed. The proxy also counted two unattributed 5xx responses and the relay logged a read error during teardown. This run does not establish universal NAT traversal, external ICE success or automatic certificate renewal.
+- An encrypted relay delivered a 32 MiB download and a 256 KiB upload. Independent reads after close matched the original lengths and SHA-256 values. Two larger transfers in the opposite direction on a slow path did not finish. Keep the original, retry to an empty destination and verify the received file. Reliable resume and first-attempt success on every network remain unproven.
+- The same Starry programs ran in an isolated S6 development deployment. Playwright drove a separate Chrome for the browser steps. Checks covered installation on an empty volume, admin sign-in, enrollment of a lightweight relay, real assignments, accounting, quiesced backup, recovery on fresh local volumes and reconnection. Separate tests covered draining, failover, re-enrollment and final readings. One reporting gap remained after recovery. Kessoku and S6 have separate release and end-to-end checks.
 
 ## S01 Native desktop UDP
 
@@ -42,7 +48,7 @@ Repeat TCP-only tests in both directions. Some incoming SYNs reached the initiat
 
 ## S03 and S04 Accounting
 
-C01 awaits receiver integration. Supervision requires local `STARRY_FLEET_FINAL_METER=1` and exactly one `X-Starry-Fleet-Final: 1` on a valid ordinary HTTPS response. This is independent of Fleet Ops. Normal v1/v2 bodies stay unchanged. A legacy receiver leaves the final reading unconfirmed. Direct external_image preserves closing.json and the earlier ordinary response semantics without exact confirmation.
+C01 final and first readings across a same-version restart were checked with a Kessoku 3.1.1 development receiver. Supervision requires local `STARRY_FLEET_FINAL_METER=1` and exactly one `X-Starry-Fleet-Final: 1` on a valid ordinary HTTPS response. This is independent of Fleet Ops. Normal v1/v2 bodies stay unchanged. A legacy receiver leaves the final reading unconfirmed. Direct external_image preserves closing.json and the earlier ordinary response semantics without exact confirmation.
 
 Drain before changing workers. Supervision closes admission, checks sessions and saves the old process, actual version and cumulative counters in supervised-closing.json before replacement. Shutdown attempts delivery. Restart replays pending work before current samples. Use the original v1 signature domain and a new counter around the immutable sample. Deduplicate by center, node, generation, process and sequence, then acknowledge exact counters only after persistence. Retry lost and mismatched acknowledgements. Freeze 403 and 409 for reconciliation. Reject stale state. A closing response grants no lease or command. A forced exit before a snapshot leaves an unknown gap.
 
@@ -50,7 +56,7 @@ With the external_image backend, an idle HBBR previously skipped its exit report
 
 An updated controller can publish the withdrawal to HBBS early. Older controllers publish on their normal schedule. Abrupt termination, loss of power, an unreachable controller or missing activation confirmation still require expiry and observation. For planned work, drain first, confirm that assignment has closed and check active sessions. A report acknowledgement does not confirm publication. Run `python3 -B scripts/test_fleet_node.py /path/to/hbbr --withdraw` to exercise a clean exit, lost response and fresh worker return.
 
-C02 uses existing authenticated private WSS telemetry. HBBS requests `X-Starry-Static-Meter: 1`. Only static HBBR includes static_meter in its signed payload. Agent static_meter=1 indicates projection support. Check each relay. Key samples by instance UUID, full endpoint, process epoch and sequence. Time is Unix milliseconds. Compute separate deltas for bytes received by the forwarding loop and successfully written bytes. Summing both double-counts one-way delivery. Segment at restart and reject repeated sequences or decreases within an epoch. Managed, older, stale or failed paths have a null or missing meter. Kessoku storage, deduplication, history and billing periods still require testing.
+C02 uses existing authenticated private WSS telemetry. HBBS requests `X-Starry-Static-Meter: 1`. Only static HBBR includes static_meter in its signed payload. Agent static_meter=1 indicates projection support. Check each relay. Key samples by instance UUID, full endpoint, process epoch and sequence. Time is Unix milliseconds. Compute separate deltas for bytes received by the forwarding loop and successfully written bytes. Summing both double-counts one-way delivery. Segment at restart and reject repeated sequences or decreases within an epoch. Managed, older, stale or failed paths have a null or missing meter. A development Kessoku receiver persisted readings, avoided recounting on the next sample and archived history. A full billing period remains unverified.
 
 ## Static Relay inventory and activation
 

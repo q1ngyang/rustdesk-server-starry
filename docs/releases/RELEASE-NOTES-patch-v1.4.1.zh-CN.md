@@ -2,9 +2,15 @@
 
 [English](RELEASE-NOTES-patch-v1.4.1.md) · [机器契约](../../contracts/patch/v1/compatibility.json) · [本地结果](patch-v1.4.1-linux-amd64.json) · [复测步骤](../reference/PATCH-141-REPLAY.zh-CN.md)
 
-**暂缓发布。** 基线为正式标签 `1.1.16-patch-v1.4.0` 的 `622e78431ed954ea1cc83174cd7132748861999d`。此处的二进制仅供 Linux amd64 隔离验证。未制作正式镜像。功能完整性、首次安装 A26、新增中继 A27、日常维护 A28 各自都有否决权。缺少异机与公网结果、Kessoku 接收和 S6 无协助试用证据。旧正式锁保持不变。
+**暂缓发布。** 正式基线为 `1.1.16-patch-v1.4.0`（`622e78431ed954ea1cc83174cd7132748861999d`）。现有产物限隔离开发。功能完整性、首次安装 A26、新增中继 A27、日常维护 A28 四项发布状态均未更改。上方本地结果保留早期失败。下列观察只覆盖所述环境。
 
 新建 Linux amd64 站点，若需要账户、管理后台、信令和中继，推荐 [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6)。部署前请确认 S6 已为目标版本提供正式镜像和配套编排。 独立部署见 [Docker](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Docker-Deployment) 和[原生安装](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Native-Deployment)。
+
+## 1.4.1 开发实测与限制
+
+- 使用官方 Linux 1.5.5 验证了跨机桌面。隔离加密网络中自动直连和强制中继都收到键鼠事件。另用受限公网高端口、独立测试 CA 和真实 WSS 验证了强制中继。对端确认点击与按键，主控看到对应画面。此次代理另有两条未定位的 5xx，中继在会话结束阶段报告读取错误。没有据此认定任意 NAT、外部 ICE 或证书自动续期都能成功。
+- 普通跨机文件经加密中继取回 32 MiB、发送 256 KiB，关闭文件后独立比对长度和 SHA-256。慢链路反向大文件有过两笔未完成。遇到中断请保留原件，改用空目标重试，并核对接收端文件。尚未证明所有网络均可一次成功或可以安全续传。
+- 用同一组 Starry 程序和隔离的 S6 开发版验证了空卷安装、后台登录、轻量中继登记、实际选路、传输后计量、停写备份、同机空卷恢复及重新接单。浏览器步骤由 Playwright 驱动独立 Chrome。另核双中继排空、失联改选、重新登记和退出终报。恢复后保留一次采样间隔。Kessoku 和 S6 仍有各自的发行与整体验收流程。
 
 ## S01 官方桌面原生 UDP
 
@@ -42,7 +48,7 @@ HBBR 的 STARRY_RELAY_END 最多每 30 秒 128 条。first 是首先观察到结
 
 ## S03 和 S04 计量
 
-C01 为待联调协议。监管节点仅在本机 `STARRY_FLEET_FINAL_METER=1` 且有效普通 HTTPS 回应恰好一次返回 `X-Starry-Fleet-Final: 1` 时启用。与 Fleet Ops 独立。旧中心的普通 v1/v2 报文不增加字段，末次未确认。直接模式 external_image 保留原 closing.json 和普通成功响应语义，不能据此声称获得精确 ACK。
+C01 已与 Kessoku 3.1.1 开发版核对同版重启时的终报和后续首单。监管节点仅在本机 `STARRY_FLEET_FINAL_METER=1` 且有效普通 HTTPS 回应恰好一次返回 `X-Starry-Fleet-Final: 1` 时启用。与 Fleet Ops 独立。旧中心的普通 v1/v2 报文不增加字段，末次未确认。直接模式 external_image 保留原 closing.json 和普通成功响应语义，不能据此声称获得精确 ACK。
 
 先排空再换工作进程。监管端关闭准入，检查活动数，读取旧进程期次、版本和双向累计，持久化 supervised-closing.json 后方可切换。退出时尽力发送。重启先补报，未确认时不让新流量越过旧样本。按 C01 用原 v1 签名域和新 counter 发送同一份样本。接收方应按中心、节点、代次、进程和样本序号去重，持久化后才回同一累计。错误确认、断网保留重试，403 或 409 冻结并检查撤销和冲突。旧副本不得覆盖新身份。最终回包不发租约、不执行命令。强杀时若尚无快照，缺口字节未知。
 
@@ -50,7 +56,7 @@ C01 为待联调协议。监管节点仅在本机 `STARRY_FLEET_FINAL_METER=1` �
 
 接收端支持快速撤回时，中心可提前向 HBBS 同步。旧中心仍按原周期发布。突然断电、强制终止、中心不可用或未确认激活时仍须依靠有效期和实测状态。计划停机请先排空，等待分配器确认关闭并核对活动数。退出通知的回执不能证明分配器已经更新。可用 `python3 -B scripts/test_fleet_node.py /path/to/hbbr --withdraw` 复核正常退出、响应丢失和新进程再次上线。
 
-C02 复用已认证的私有 WSS 遥测。HBBS 请求 `X-Starry-Static-Meter: 1`，仅静态 HBBR 将 static_meter 纳入原签名载荷。Agent 的 static_meter=1 表示可投影，实际值以每条中继为准。按实例 UUID、完整中继地址、进程期次与序号读累计。时间为 Unix 毫秒。rx 为转发循环读到的字节，tx 为成功写出的字节，分别求增量。不可把收发相加当单向流量或按快照反复累加。换期分段，拒绝同一期次倒退和重复序号。受管、旧端、过期或失败的 meter 缺失或为空。Kessoku 侧持久化、去重、历史和账期仍待验证。
+C02 复用已认证的私有 WSS 遥测。HBBS 请求 `X-Starry-Static-Meter: 1`，仅静态 HBBR 将 static_meter 纳入原签名载荷。Agent 的 static_meter=1 表示可投影，实际值以每条中继为准。按实例 UUID、完整中继地址、进程期次与序号读累计。时间为 Unix 毫秒。rx 为转发循环读到的字节，tx 为成功写出的字节，分别求增量。不可把收发相加当单向流量或按快照反复累加。换期分段，拒绝同一期次倒退和重复序号。受管、旧端、过期或失败的 meter 缺失或为空。Kessoku 开发版已核对持久化、下一采样不重复累计和历史归档。完整账期仍待验证。
 
 ## 静态中继与配置确认
 
