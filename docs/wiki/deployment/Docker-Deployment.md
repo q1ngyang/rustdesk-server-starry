@@ -2,7 +2,9 @@
 
 **English** | [简体中文](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Docker-Deployment)
 
-Docker Compose on `linux/amd64` is the recommended Starry deployment. If this
+> For a new Linux amd64 site with accounts, an admin console, signalling and relay, we recommend [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6). Check that the matching S6 image and Compose file have been released before deploying. Continue below to deploy Starry independently.
+
+Docker Compose on `linux/amd64` is recommended for standalone Starry. If this
 is your first self-hosted RustDesk server, follow the complete
 [single-host walkthrough](https://github.com/q1ngyang/rustdesk-server-starry/wiki/Getting-Started)
 first. This page is the day-two reference for the supplied Compose files,

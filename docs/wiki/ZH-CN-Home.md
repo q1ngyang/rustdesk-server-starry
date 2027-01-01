@@ -10,7 +10,8 @@
 
 ## 从这里开始
 
-- 在一台新服务器上安装完整平台，请打开 [Kessoku 安装向导](https://github.com/q1ngyang/rustdesk-api-kessoku/blob/master/examples/guided/README.zh-CN.md)。
+- 新建 Linux amd64 站点，若需要账户、管理后台、信令和中继，推荐 [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6)。部署前请确认 S6 已为目标版本提供正式镜像和配套编排。
+- 只运行 Starry 请看[单机部署](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Getting-Started)，如需单独接入账户服务请看 [Kessoku 向导](https://github.com/q1ngyang/rustdesk-api-kessoku/blob/master/examples/guided/README.zh-CN.md)。
 - 增加一台只转发流量的服务器，请按[受管中继配对步骤](https://github.com/q1ngyang/rustdesk-server-starry/blob/main/docs/examples/fleet-node/README.zh-CN.md)操作。
 - 使用官方 RustDesk 1.5.5 或更高版本。保留 WebSocket 和 WebRTC，清空手填中继。独立部署请先验证 WSS 中继，再只为 HBBS 设置 `STARRY_WEBRTC_SIGNAL=true` 并重启 HBBS。
 - [1.4.0 版本说明](https://github.com/q1ngyang/rustdesk-server-starry/blob/main/docs/releases/RELEASE-NOTES-patch-v1.4.0.zh-CN.md)介绍双端地区路由、设备准入范围与升级前备份。升级前暂停自动更新，逐台排空中继。

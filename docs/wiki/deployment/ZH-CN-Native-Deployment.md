@@ -2,6 +2,8 @@
 
 [English](https://github.com/q1ngyang/rustdesk-server-starry/wiki/Native-Deployment) | **简体中文**
 
+> 新建 Linux amd64 站点，若需要账户、管理后台、信令和中继，推荐 [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6)。部署前请确认 S6 已为目标版本提供正式镜像和配套编排。 本页保留 Starry 独立部署的完整步骤。
+
 Docker 不可用，或明确要求系统级服务管理时使用原生部署。大多数 Linux 运维场景仍推荐
 Docker Compose。
 

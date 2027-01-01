@@ -2,6 +2,8 @@
 
 [English](https://github.com/q1ngyang/rustdesk-server-starry/wiki/Getting-Started) | **简体中文**
 
+> 新建 Linux amd64 站点，若需要账户、管理后台、信令和中继，推荐 [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6)。部署前请确认 S6 已为目标版本提供正式镜像和配套编排。 本页保留 Starry 独立部署的完整步骤。
+
 本教程从一台空白 Linux 服务器开始，在同一台主机上部署 Starry HBBS、镜像内附带的
 HBBR，并依次启用安全 TCP（Secure TCP）、按地理位置选择中继服务器、TLS 和
 WebSocket 信令。本教程不部署账户/API 服务。

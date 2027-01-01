@@ -2,6 +2,8 @@
 
 **English** | [简体中文](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Getting-Started)
 
+> For a new Linux amd64 site with accounts, an admin console, signalling and relay, we recommend [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6). Check that the matching S6 image and Compose file have been released before deploying. Continue below to deploy Starry independently.
+
 This walkthrough starts with an empty Linux server and finishes with Starry
 HBBS, the bundled HBBR, Secure TCP, Geo Relay rules, TLS, and WebSocket
 signalling working on one host. It deliberately excludes an account/API server.

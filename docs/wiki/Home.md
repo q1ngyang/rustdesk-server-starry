@@ -12,7 +12,8 @@ path is unchanged; Starry adds bounded Akari probes and load/version telemetry.
 
 ## Start here
 
-- For a complete platform on one host, use the [Kessoku setup wizard](https://github.com/q1ngyang/rustdesk-api-kessoku/blob/master/examples/guided/README.md).
+- For a new Linux amd64 site with accounts, an admin console, signalling and relay, we recommend [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6). Check that the matching S6 image and Compose file have been released before deploying.
+- For standalone Starry, follow the [single-host guide](https://github.com/q1ngyang/rustdesk-server-starry/wiki/Getting-Started). For a separate account service, see the [Kessoku wizard](https://github.com/q1ngyang/rustdesk-api-kessoku/blob/master/examples/guided/README.md).
 - To add a relay-only server, follow the [managed relay pairing guide](https://github.com/q1ngyang/rustdesk-server-starry/blob/main/docs/examples/fleet-node/README.md).
 - Use RustDesk desktop 1.5.5 or later. Enable WebSocket and WebRTC and leave the manual relay field empty. On a standalone deployment, verify WSS relay traffic, then set `STARRY_WEBRTC_SIGNAL=true` on HBBS only and restart HBBS.
 - Read the [1.4.0 notes](https://github.com/q1ngyang/rustdesk-server-starry/blob/main/docs/releases/RELEASE-NOTES-patch-v1.4.0.md) for two-ended routing, admission limits and backups. Pause automatic updates and drain each relay before upgrading it.

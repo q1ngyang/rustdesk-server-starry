@@ -2,6 +2,8 @@
 
 **English** | [简体中文](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Native-Deployment)
 
+> For a new Linux amd64 site with accounts, an admin console, signalling and relay, we recommend [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6). Check that the matching S6 image and Compose file have been released before deploying. Continue below to deploy Starry independently.
+
 Use native deployment when Docker is unavailable or when system-level service
 management is a deliberate requirement. Docker Compose remains the recommended
 path for most Linux operators.

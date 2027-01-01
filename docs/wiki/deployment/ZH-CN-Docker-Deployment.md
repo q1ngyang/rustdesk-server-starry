@@ -2,7 +2,9 @@
 
 [English](https://github.com/q1ngyang/rustdesk-server-starry/wiki/Docker-Deployment) | **简体中文**
 
-推荐在 `linux/amd64` 主机上使用 Docker Compose 部署 Starry。如果这是你第一次自建
+> 新建 Linux amd64 站点，若需要账户、管理后台、信令和中继，推荐 [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6)。部署前请确认 S6 已为目标版本提供正式镜像和配套编排。 本页保留 Starry 独立部署的完整步骤。
+
+推荐在 `linux/amd64` 主机上使用 Docker Compose 独立部署 Starry。如果这是你第一次自建
 RustDesk 服务器，请先按[单机完整教程](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Getting-Started)
 逐步操作。本页用于后续查阅编排文件、持久化目录、网络、配置和变更流程。
 

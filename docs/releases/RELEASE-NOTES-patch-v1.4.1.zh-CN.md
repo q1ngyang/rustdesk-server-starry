@@ -4,6 +4,8 @@
 
 **暂缓发布。** 基线为正式标签 `1.1.16-patch-v1.4.0` 的 `622e78431ed954ea1cc83174cd7132748861999d`。此处的二进制仅供 Linux amd64 隔离验证。未制作正式镜像。功能完整性、首次安装 A26、新增中继 A27、日常维护 A28 各自都有否决权。缺少异机与公网结果、Kessoku 接收和 S6 无协助试用证据。旧正式锁保持不变。
 
+新建 Linux amd64 站点，若需要账户、管理后台、信令和中继，推荐 [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6)。部署前请确认 S6 已为目标版本提供正式镜像和配套编排。 独立部署见 [Docker](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Docker-Deployment) 和[原生安装](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Native-Deployment)。
+
 ## S01 官方桌面原生 UDP
 
 复现时，同一测试中心桥接地址上的 TCP 21115 回映成功，UDP 21116 超时。固定上游实际生成的协议缺少三个字段。生成器现追加 `PunchHoleRequest.udp_port=7`、`PunchHole.udp_port=4`、`PunchHoleResponse.is_udp=9`，分别用 int32、int32、bool。

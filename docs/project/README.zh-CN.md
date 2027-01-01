@@ -2,6 +2,10 @@
 
 [English](../../README.md) | **简体中文**
 
+> 新建 Linux amd64 站点，若需要账户、管理后台、信令和中继，推荐 [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6)。部署前请确认 S6 已为目标版本提供正式镜像和配套编排。
+>
+> 仅需 HBBS 和 HBBR，或已有账户服务，可独立部署 Starry。按 [Docker Compose](../wiki/deployment/ZH-CN-Docker-Deployment.md) 或[原生安装](../wiki/deployment/ZH-CN-Native-Deployment.md)操作，已有站点可继续按原方式维护。
+
 ## 项目介绍
 
 `rustdesk-server-starry` 是官方
@@ -46,7 +50,7 @@ Starry 为 **HBBS** 增加以下能力：
 协议层。原版桌面客户端可以常开 WebSocket。在可信 WSS 入口启用
 [WebRTC 信令](https://github.com/q1ngyang/rustdesk-server-starry/wiki/ZH-CN-Home)，客户端优先选择可用直连，同时准备中继。
 
-使用官方 RustDesk 1.5.5 或更新的桌面客户端。首次部署完整站点时，可从 [Kessoku 安装向导](https://github.com/q1ngyang/rustdesk-api-kessoku/blob/master/examples/guided/README.zh-CN.md) 开始。仅需独立中继时，请参阅[受管节点部署](../examples/fleet-node/README.zh-CN.md)。
+使用官方 RustDesk 1.5.5 或更新的桌面客户端。如需分开管理组件，可用 [Kessoku 安装向导](https://github.com/q1ngyang/rustdesk-api-kessoku/blob/master/examples/guided/README.zh-CN.md) 接入账户服务。仅需独立中继时，请参阅[受管节点部署](../examples/fleet-node/README.zh-CN.md)。
 
 在 [GitHub Releases](https://github.com/q1ngyang/rustdesk-server-starry/releases) 查看各版本更新说明，
 下载 Linux x86_64 二进制文件和 amd64 DEB 安装包。

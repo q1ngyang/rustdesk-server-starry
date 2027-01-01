@@ -2,6 +2,10 @@
 
 **English** | [简体中文](docs/project/README.zh-CN.md)
 
+> For a new Linux amd64 site with accounts, an admin console, signalling and relay, we recommend [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6). Check that the matching S6 image and Compose file have been released before deploying.
+>
+> For HBBS and HBBR alone or with an existing API, install Starry independently using [Docker Compose](docs/wiki/deployment/Docker-Deployment.md) or [native packages](docs/wiki/deployment/Native-Deployment.md). Existing sites can keep their current setup.
+
 ## Project overview
 
 `rustdesk-server-starry` is an HBBS-focused overlay for the official
@@ -60,7 +64,7 @@ a Relay ready. Optional [managed nodes](docs/examples/fleet-node/README.md)
 pair with Kessoku. The account API, HBBS signalling, Control Agent and
 HBBR forwarding remain separate services.
 
-Use RustDesk desktop 1.5.5 or later. For a complete single-host installation, start with the [Kessoku setup wizard](https://github.com/q1ngyang/rustdesk-api-kessoku/blob/master/examples/guided/README.md).
+Use RustDesk desktop 1.5.5 or later. For separately managed components, add accounts using the [Kessoku setup wizard](https://github.com/q1ngyang/rustdesk-api-kessoku/blob/master/examples/guided/README.md).
 
 Find Linux x86_64 binaries, amd64 DEB packages and release notes on
 [GitHub Releases](https://github.com/q1ngyang/rustdesk-server-starry/releases).

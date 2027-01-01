@@ -4,6 +4,8 @@
 
 **Release blocked.** The baseline is official tag `1.1.16-patch-v1.4.0` at `622e78431ed954ea1cc83174cd7132748861999d`. These Linux amd64 executables are for isolated tests. No official image has been produced. Functional completeness, first install A26, adding a relay A27 and maintenance A28 each require independent approval. Cross-host and public paths, Kessoku ingestion and unassisted S6 trials remain open. Keep the existing release lock.
 
+For a new Linux amd64 site with accounts, an admin console, signalling and relay, we recommend [StarryDesk S6](https://github.com/q1ngyang/starrydesk-s6). Check that the matching S6 image and Compose file have been released before deploying. For standalone Starry, see [Docker](https://github.com/q1ngyang/rustdesk-server-starry/wiki/Docker-Deployment) and [native installation](https://github.com/q1ngyang/rustdesk-server-starry/wiki/Native-Deployment).
+
 ## S01 Native desktop UDP
 
 The baseline replied on TCP 21115 and timed out on UDP 21116 at the same bridge address. The generated protocol lacked three fields. The overlay adds `PunchHoleRequest.udp_port=7`, `PunchHole.udp_port=4` and `PunchHoleResponse.is_udp=9` as int32, int32 and bool.
